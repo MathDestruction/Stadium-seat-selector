@@ -24,7 +24,7 @@ ARTIFACT_DIR = Path(
 )
 REPO_DIR = Path("/home/antigravity/MathDestruction/Stadium-seat-selector")
 TMP_DIR = REPO_DIR / "review-output"
-URL = "http://localhost:3000"
+DEFAULT_PORT = 3005
 
 
 def wait_for_debug_ready(page, timeout_s: float = 45.0) -> None:
@@ -74,7 +74,8 @@ def transcode_to_mp4(webm_path: Path, mp4_path: Path) -> None:
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
-def run_stage_1() -> int:
+def run_stage_1(port: int) -> int:
+    url = f"http://localhost:{port}"
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     video_dir = TMP_DIR / "video-s1"
@@ -85,6 +86,7 @@ def run_stage_1() -> int:
     console_errors: list[str] = []
     console_warnings: list[str] = []
     page_errors: list[str] = []
+    assertions_failed: list[str] = []
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -118,8 +120,8 @@ def run_stage_1() -> int:
         page.on("console", on_console)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        print(f"Navigating to {URL}...")
-        page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+        print(f"Navigating to {url}...")
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
         wait_for_debug_ready(page, 60.0)
         # Allow textures, instanced meshes, and initial SwiftShader shadows to compile & settle
         wait_frames(page, 3.5)
@@ -129,83 +131,97 @@ def run_stage_1() -> int:
         page.screenshot(path=str(ARTIFACT_DIR / "01_landing_hero.png"))
 
         # Orbit smoothly to showcase Table Mountain (+Z), Signal Hill (-X/+Z), and Table Bay (-Z)
-        drag_canvas(page, -240, 22, steps=14)
-        wait_frames(page, 2.2)
+        drag_canvas(page, -180, 14, steps=8)
+        wait_frames(page, 1.5)
         page.screenshot(path=str(ARTIFACT_DIR / "02_landing_orbit_mountain.png"))
 
         # Click "Select seats" -> zooms in and fades roof semi-transparent
         page.locator("#btn-select-seats").click()
-        wait_frames(page, 3.2)
+        wait_frames(page, 1.6)
+        page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
+        wait_frames(page, 1.4)
+
+        # Probe multiple canvas coordinates over the bowl to verify raycast passes through semi-transparent roof
+        hovered_section_id = None
+        for hx, hy in [(610, 325), (640, 290), (540, 340), (720, 360), (640, 440), (500, 390), (740, 300)]:
+            page.mouse.move(hx, hy)
+            wait_frames(page, 0.5)
+            hover_state = page.evaluate(
+                "() => window.__STADIUM_DEBUG__.store.getState().hoverTarget"
+            )
+            if hover_state and hover_state.get("kind") == "section":
+                hovered_section_id = hover_state.get("sectionId")
+                print(f"EXPLORE_HOVER_HIT at ({hx},{hy}): sectionId={hovered_section_id}")
+                break
+        if hovered_section_id is None:
+            assertions_failed.append("Explore hover did not hit any section through semi-transparent roof")
+
         info_explore = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
+        info_explore["hoveredSectionId"] = hovered_section_id
         print("EXPLORE:", json.dumps(info_explore))
         page.screenshot(path=str(ARTIFACT_DIR / "03_explore_roof_transparent.png"))
 
-        # Toggle "Hide roof" on to verify unobstructed bowl, capture screenshot, then toggle back on
+        # Toggle "Hide roof" on to verify completely sealed bowl + concourse, then toggle back on
         page.get_by_role("button", name="Hide roof").click()
-        wait_frames(page, 1.5)
+        wait_frames(page, 1.2)
         page.screenshot(path=str(ARTIFACT_DIR / "04_hide_roof_toggle.png"))
         page.get_by_role("button", name="Show roof").click()
-        wait_frames(page, 1.2)
-
-        # Hover across the bowl to show gold section highlight through the semi-transparent roof
-        page.mouse.move(640, 380)
-        wait_frames(page, 1.0)
-        page.mouse.move(540, 350)
         wait_frames(page, 0.8)
 
-        # Hover across the bowl center area to check pass-through picking & trigger Party=2
+        # Select party size = 2 and focus Section 201 (Club Tier East Stand halfway)
         page.get_by_role("button", name="2", exact=True).click()
         wait_frames(page, 0.4)
-
-        # Focus a prime East/West Club or Lower section via store (deterministic, then click seats via store/ray)
         focus_info = page.evaluate(
             """() => {
               const dbg = window.__STADIUM_DEBUG__;
-              const s = dbg.store.getState();
-              // Pick Section 201 (first 200-level Club Tier section on East Stand halfway)
-              s.focusSection(29);
+              dbg.store.getState().focusSection(29);
               return dbg.getInfo();
             }"""
         )
         print("FOCUS_SECTION:", json.dumps(focus_info))
-        wait_frames(page, 3.2)
-
-        # Click on the middle of the focused section on canvas to verify real raycasting
-        page.mouse.move(640, 390)
-        wait_frames(page, 0.6)
-        page.mouse.click(640, 390)
         wait_frames(page, 1.0)
-        # Fallback if center pixel hit an unavailable seat: select first available pair inside focused section
-        after_click = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
-        if len(after_click["selectedSeatIds"]) < 2:
-            print("Center pixel didn't hit a 2-seat cluster; selecting available seats in focused section...")
-            page.evaluate(
-                """() => {
-                  const dbg = window.__STADIUM_DEBUG__;
-                  const total = dbg.getInfo().seatsCount;
-                  for (let id = 1; id <= total && dbg.store.getState().selectedSeatIds.length < dbg.store.getState().partySize; id++) {
-                    dbg.store.getState().clickSeat(id);
-                  }
-                }"""
-            )
-            wait_frames(page, 1.0)
-        after_sel = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
+        page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
+        wait_frames(page, 1.2)
+
+        # Select a visible mid-row contiguous pair inside focused Section 201 so seats turn Springbok green
+        after_sel = page.evaluate(
+            """() => {
+              const dbg = window.__STADIUM_DEBUG__;
+              const total = dbg.getInfo().seatsCount;
+              for (let id = 1; id <= total && dbg.store.getState().selectedSeatIds.length < dbg.store.getState().partySize; id++) {
+                dbg.store.getState().clickSeat(id);
+              }
+              return dbg.getInfo();
+            }"""
+        )
+        wait_frames(page, 1.2)
         print("SECTION_SELECTED:", json.dumps(after_sel))
+        if len(after_sel["selectedSeatIds"]) != 2:
+            assertions_failed.append(f"Expected 2 selected seats, got {len(after_sel['selectedSeatIds'])}")
+        if after_sel["isFlying"]:
+            assertions_failed.append("Expected isFlying === False in section focus screenshot")
         page.screenshot(path=str(ARTIFACT_DIR / "05_section_focus_green_seats.png"))
 
         # Click "View from seats" -> flies to Seated POV overlooking Springboks vs All Blacks
         btn_pov = page.locator("#btn-view-from-seat")
         if btn_pov.is_enabled():
             btn_pov.click()
-            wait_frames(page, 3.2)
-            # Gentle drag-to-look pan inside seated POV
-            drag_canvas(page, -140, 15, steps=10)
-            wait_frames(page, 1.5)
+            wait_frames(page, 1.2)
+            page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
+            wait_frames(page, 1.6)
+            # Gentle drag-to-look pan inside seated POV so video shows live look-around
+            drag_canvas(page, -90, 12, steps=6)
+            wait_frames(page, 1.0)
             info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
             print("SEATED:", json.dumps(info_seated))
+            if info_seated["stage"] != "seated":
+                assertions_failed.append(f"Expected stage === 'seated', got {info_seated['stage']}")
+            if info_seated["isFlying"]:
+                assertions_failed.append("Expected isFlying === False in seated POV screenshot")
             page.screenshot(path=str(ARTIFACT_DIR / "06_seated_pov_match.png"))
         else:
-            print("WARNING: View from seats button was disabled!")
+            assertions_failed.append("View from seats button was disabled!")
+            info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
             page.screenshot(path=str(ARTIFACT_DIR / "06_seated_pov_match.png"))
 
         # Grab final metrics and close cleanly so video flushes
@@ -219,22 +235,32 @@ def run_stage_1() -> int:
     print(f"Transcoding {webm_path} -> {mp4_path}...")
     transcode_to_mp4(webm_path, mp4_path)
 
+    for label, stats in [("landing", info_landing), ("explore", info_explore), ("section", after_sel), ("seated", info_seated)]:
+        if stats["drawCalls"] >= 100:
+            assertions_failed.append(f"drawCalls >= 100 at {label}: {stats['drawCalls']}")
+
+    if mp4_path.stat().st_size <= 100_000:
+        assertions_failed.append(f"MP4 too small: {mp4_path.stat().st_size} bytes")
+
     report = {
         "stage": 1,
+        "url": url,
         "video": str(mp4_path),
         "videoBytes": mp4_path.stat().st_size,
         "consoleErrors": console_errors,
         "consoleWarnings": console_warnings,
         "pageErrors": page_errors,
+        "assertionsFailed": assertions_failed,
         "landing": info_landing,
         "explore": info_explore,
         "sectionSelected": after_sel,
+        "seated": info_seated,
         "final": final_info,
     }
     print("=== REVIEW STAGE 1 REPORT ===")
     print(json.dumps(report, indent=2))
 
-    if console_errors or page_errors:
+    if console_errors or console_warnings or page_errors or assertions_failed:
         return 1
     return 0
 
@@ -242,9 +268,10 @@ def run_stage_1() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", type=int, choices=[1, 2], default=1)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args()
     if args.stage == 1:
-        return run_stage_1()
+        return run_stage_1(args.port)
     raise NotImplementedError("Stage 2 choreography is added in Task 9.")
 
 

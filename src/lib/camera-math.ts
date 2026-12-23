@@ -11,35 +11,45 @@ export interface CameraPose {
  * framed by Signal Hill/Lion's Head (-X/+Z) and Table Mountain (+Z) behind.
  */
 export const LANDING_POSE: CameraPose = {
-  position: [-215, 138, -250],
-  target: [0, 14, 0],
-  fov: 44,
+  position: [-225, 108, -280],
+  target: [0, 26, 20],
+  fov: 46,
 };
 
 export const EXPLORE_POSE: CameraPose = {
-  position: [-140, 118, -162],
-  target: [0, 8, 0],
+  position: [-128, 118, -148],
+  target: [0, 10, 0],
   fov: 44,
 };
 
-export const ZOOM_EXPLORE_THRESHOLD = 250;
-export const ZOOM_LANDING_THRESHOLD = 285;
+export const ZOOM_EXPLORE_THRESHOLD = 245;
+export const ZOOM_LANDING_THRESHOLD = 280;
 
 /**
- * Places camera inside/above the opposite bowl side looking squarely at the focused section.
+ * Places camera cleanly in front of the focused section (~58-68m away inside the bowl)
+ * looking squarely at its center so individual seats and rows are large and easy to click.
  */
 export function getSectionFocusPose(section: SectionMeta): CameraPose {
-  const oppositeAngle = section.midAngle + Math.PI;
-  const rx = 56;
-  const rz = 68;
-  const camX = rx * Math.cos(oppositeAngle);
-  const camZ = rz * Math.sin(oppositeAngle);
-  const camY = Math.max(24, section.centerPos[1] + (section.tier === 0 ? 22 : section.tier === 1 ? 18 : 16));
+  const cx = section.centerPos[0];
+  const cy = section.centerPos[1];
+  const cz = section.centerPos[2];
+  const len = Math.hypot(cx, cz) || 1;
+  // Inward radial unit vector pointing toward pitch center
+  const inX = -cx / len;
+  const inZ = -cz / len;
+  // Stand ~54m in front of the section (closer for Lower, slightly wider for Upper)
+  const standOff = section.tier === 0 ? 48 : section.tier === 1 ? 52 : 58;
+  // Tangent offset gives a flattering slight 3/4 view across the rows
+  const tanX = -inZ * 10;
+  const tanZ = inX * 10;
+  const camX = cx + inX * standOff + tanX;
+  const camZ = cz + inZ * standOff + tanZ;
+  const camY = Math.max(20, cy + (section.tier === 0 ? 15 : 13));
 
   return {
     position: [camX, camY, camZ],
-    target: [section.centerPos[0], section.centerPos[1], section.centerPos[2]],
-    fov: 42,
+    target: [cx, cy, cz],
+    fov: 44,
   };
 }
 

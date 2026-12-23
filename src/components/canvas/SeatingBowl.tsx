@@ -126,9 +126,9 @@ export function SeatingBowl() {
     const tier1 = TIER_SPECS[1];
     for (let i = 0; i < 96; i++) {
       const theta = (i / 96) * Math.PI * 2;
-      pts.push(new THREE.Vector3((tier1.baseRX - 1.0) * Math.cos(theta), tier1.baseY + 0.55, (tier1.baseRZ - 1.0) * Math.sin(theta)));
+      pts.push(new THREE.Vector3((tier1.baseRX - 1.1) * Math.cos(theta), tier1.baseY - 0.1, (tier1.baseRZ - 1.1) * Math.sin(theta)));
     }
-    return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 128, 0.16, 6, true);
+    return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 128, 0.08, 6, true);
   }, []);
 
   const filteredIds = useMemo(() => {
@@ -363,7 +363,7 @@ export function SeatingBowl() {
 
       {/* Subtle hospitality lounge glass balustrade along front of 200-level Club Tier */}
       <mesh geometry={balustradeGeo} raycast={noopRaycast}>
-        <meshStandardMaterial color="#8faec9" roughness={0.25} metalness={0.6} transparent opacity={0.65} />
+        <meshStandardMaterial color="#8faec9" roughness={0.25} metalness={0.5} transparent opacity={0.35} depthWrite={false} />
       </mesh>
 
       {/* All pickable seats rendered in 1 single InstancedMesh draw call */}

@@ -29,9 +29,10 @@ describe('camera-math', () => {
       const pose = getSectionFocusPose(sec);
       expect(pose.position[1]).toBeGreaterThanOrEqual(20);
       expect(pose.target).toEqual(sec.centerPos);
-      // Camera should sit opposite/inside the bowl relative to the section center
-      const dot = pose.position[0] * sec.centerPos[0] + pose.position[2] * sec.centerPos[2];
-      expect(dot).toBeLessThan(0);
+      // Camera must stand closer to pitch center than the section it looks at
+      const camRad = Math.hypot(pose.position[0], pose.position[2]);
+      const secRad = Math.hypot(sec.centerPos[0], sec.centerPos[2]);
+      expect(camRad).toBeLessThan(secRad);
     }
   });
 

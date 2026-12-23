@@ -256,24 +256,24 @@ export function RugbyMatchStage() {
         <meshStandardMaterial color="#16202a" roughness={0.55} />
       </mesh>
 
-      {/* Two live North & South LED scoreboards tucked neatly under the saddle roof rim */}
-      <group position={[0, 35.0, -110.5]}>
+      {/* Two live North & South LED scoreboards tucked neatly beneath the saddle roof rim */}
+      <group position={[0, 30.8, -106.5]}>
         <mesh raycast={noopRaycast}>
-          <boxGeometry args={[19.2, 7.6, 0.9]} />
+          <boxGeometry args={[17.2, 6.6, 0.9]} />
           <meshStandardMaterial color="#182028" roughness={0.6} metalness={0.35} />
         </mesh>
         <mesh position={[0, 0, 0.48]} raycast={noopRaycast}>
-          <planeGeometry args={[18, 6.75]} />
+          <planeGeometry args={[16.2, 5.8]} />
           <meshBasicMaterial map={scoreboard.texture} />
         </mesh>
       </group>
-      <group position={[0, 35.0, 110.5]} rotation={[0, Math.PI, 0]}>
+      <group position={[0, 30.8, 106.5]} rotation={[0, Math.PI, 0]}>
         <mesh raycast={noopRaycast}>
-          <boxGeometry args={[19.2, 7.6, 0.9]} />
+          <boxGeometry args={[17.2, 6.6, 0.9]} />
           <meshStandardMaterial color="#182028" roughness={0.6} metalness={0.35} />
         </mesh>
         <mesh position={[0, 0, 0.48]} raycast={noopRaycast}>
-          <planeGeometry args={[18, 6.75]} />
+          <planeGeometry args={[16.2, 5.8]} />
           <meshBasicMaterial map={scoreboard.texture} />
         </mesh>
       </group>

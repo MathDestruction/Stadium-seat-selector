@@ -46,8 +46,10 @@ declare global {
         hideRoof: boolean;
         cameraPos: [number, number, number];
         roofOpacity: number;
+        isFlying: boolean;
       };
       setCamera: (pos: [number, number, number], target: [number, number, number]) => void;
+      snapFlight: () => void;
       store: typeof useStadiumStore;
     };
   }
@@ -69,8 +71,6 @@ export function CameraRig() {
   const activePovSeatId = useStadiumStore((s) => s.activePovSeatId);
 
   const lookTargetVec = useRef(new THREE.Vector3());
-  const baseForwardVec = useRef(new THREE.Vector3());
-  const lookEuler = useRef(new THREE.Euler(0, 0, 0, 'YXZ'));
 
   const startFlight = (pose: CameraPose, duration = 0.95, arcLift = 20) => {
     const controls = controlsRef.current;
@@ -114,14 +114,14 @@ export function CameraRig() {
       startFlight(EXPLORE_POSE, 0.9, 18);
     } else if (stage === 'section' && focusedSectionId !== null) {
       const sec = ds.sectionMap.get(focusedSectionId);
-      if (sec) startFlight(getSectionFocusPose(sec), 0.95, 22);
+      if (sec) startFlight(getSectionFocusPose(sec), 0.95, 16);
     } else if (stage === 'seated' && activePovSeatId !== null) {
       const seat = ds.seatMap.get(activePovSeatId);
       if (seat) {
         transientScene.seatedYaw = 0;
-        transientScene.seatedPitch = -0.06;
-        transientScene.seatedFov = 56;
-        startFlight(getSeatedPovPose(seat), 0.95, 8);
+        transientScene.seatedPitch = 0;
+        transientScene.seatedFov = 58;
+        startFlight(getSeatedPovPose(seat), 0.95, 6);
       }
     }
   }, [activePovSeatId, camera, focusedSectionId, stage]);
@@ -148,8 +148,8 @@ export function CameraRig() {
       );
       transientScene.seatedPitch = THREE.MathUtils.clamp(
         transientScene.seatedPitch - dy * 0.0038,
-        -0.58,
-        0.65
+        -0.5,
+        0.55
       );
     };
     const onPointerUp = () => {
@@ -201,6 +201,7 @@ export function CameraRig() {
             Number(camera.position.z.toFixed(1)),
           ],
           roofOpacity: Number(transientScene.roofOpacityCurrent.toFixed(2)),
+          isFlying: flightRef.current !== null,
         };
       },
       setCamera: (pos, target) => {
@@ -210,6 +211,24 @@ export function CameraRig() {
           controlsRef.current.target.set(...target);
           controlsRef.current.update();
         }
+      },
+      snapFlight: () => {
+        const flight = flightRef.current;
+        const persp = camera as THREE.PerspectiveCamera;
+        if (flight) {
+          camera.position.set(...flight.toPos);
+          if (controlsRef.current) {
+            controlsRef.current.target.set(...flight.toTarget);
+            controlsRef.current.update();
+          } else {
+            camera.lookAt(...flight.toTarget);
+          }
+          persp.fov = flight.toFov;
+          persp.updateProjectionMatrix();
+          flightRef.current = null;
+        }
+        const st = useStadiumStore.getState().stage;
+        transientScene.roofOpacityCurrent = st === 'landing' || st === 'seated' ? 0.94 : 0.16;
       },
       store: useStadiumStore,
     };
@@ -225,7 +244,6 @@ export function CameraRig() {
     const controls = controlsRef.current;
     const persp = camera as THREE.PerspectiveCamera;
 
-    // Handle external reset / zoom buttons via transientScene
     if (transientScene.resetRequested > 0) {
       transientScene.resetRequested = 0;
       if (state.stage === 'landing') {
@@ -244,7 +262,6 @@ export function CameraRig() {
       transientScene.zoomCommand = 0;
     }
 
-    // Active flight arc interpolation
     const flight = flightRef.current;
     if (flight) {
       flight.elapsed += delta;
@@ -265,25 +282,28 @@ export function CameraRig() {
 
       if (t >= 1) flightRef.current = null;
     } else if (state.stage === 'seated' && state.activePovSeatId !== null) {
-      // First-person drag-to-look around pitch center
+      // Exact spherical forward vector facing center spot (zero Euler sign ambiguity)
       const seat = getStadiumDataset().seatMap.get(state.activePovSeatId);
       if (seat) {
         const pose = getSeatedPovPose(seat);
         camera.position.set(...pose.position);
 
-        baseForwardVec.current
-          .set(pose.target[0] - pose.position[0], pose.target[1] - pose.position[1], pose.target[2] - pose.position[2])
-          .normalize();
-        const baseYaw = Math.atan2(baseForwardVec.current.x, baseForwardVec.current.z);
-        const basePitch = Math.asin(THREE.MathUtils.clamp(baseForwardVec.current.y, -0.95, 0.95));
+        const dx = pose.target[0] - pose.position[0];
+        const dy = pose.target[1] - pose.position[1];
+        const dz = pose.target[2] - pose.position[2];
+        const horiz = Math.hypot(dx, dz) || 1;
+        const baseYaw = Math.atan2(dx, dz);
+        const basePitch = Math.atan2(dy, horiz);
 
-        lookEuler.current.set(
-          basePitch + transientScene.seatedPitch,
-          baseYaw + transientScene.seatedYaw,
-          0,
-          'YXZ'
+        const yaw = baseYaw + transientScene.seatedYaw;
+        const pitch = THREE.MathUtils.clamp(basePitch + transientScene.seatedPitch, -0.78, 0.72);
+        const cosP = Math.cos(pitch);
+
+        lookTargetVec.current.set(
+          pose.position[0] + cosP * Math.sin(yaw) * 40,
+          pose.position[1] + Math.sin(pitch) * 40,
+          pose.position[2] + cosP * Math.cos(yaw) * 40
         );
-        lookTargetVec.current.set(0, 0, 1).applyEuler(lookEuler.current).add(camera.position);
         camera.lookAt(lookTargetVec.current);
 
         if (Math.abs(persp.fov - transientScene.seatedFov) > 0.05) {
@@ -292,7 +312,6 @@ export function CameraRig() {
         }
       }
     } else if (controls) {
-      // Automatic landing <-> explore zoom-threshold detection (only when user orbits manually)
       const dist = camera.position.distanceTo(controls.target);
       if (state.stage === 'landing' && dist < ZOOM_EXPLORE_THRESHOLD) {
         state.enterExplore();
@@ -301,7 +320,6 @@ export function CameraRig() {
       }
     }
 
-    // Update transient scene state for 2D Minimap (zero React re-renders!)
     transientScene.camPos = [camera.position.x, camera.position.y, camera.position.z];
     if (controls) {
       transientScene.camTarget = [controls.target.x, controls.target.y, controls.target.z];
