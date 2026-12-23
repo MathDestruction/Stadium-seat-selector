@@ -1,0 +1,11 @@
+node_modules
+.next
+out
+dist
+coverage
+.env*.local
+*.log
+*.webm
+*.mp4
+review-output
+_tmp_skills
