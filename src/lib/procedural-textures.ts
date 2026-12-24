@@ -585,15 +585,15 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     ctx.fill();
   });
 
-  // Green Point Biodiversity Garden darker lush beds & winding cream stone pathways
-  ctx.strokeStyle = '#d8cfb9';
-  ctx.lineWidth = ws(5.5);
+  // Green Point Biodiversity Garden darker lush beds & softer organic sandstone paths (no harsh straight X)
+  ctx.strokeStyle = 'rgba(204, 194, 174, 0.85)';
+  ctx.lineWidth = ws(4.2);
   const parkPaths: Array<[number, number, number, number, number, number]> = [
-    [-200, 15, -360, -25, -560, 25],
-    [-560, 25, -720, 75, -900, 45],
-    [-310, 95, -500, 120, -760, 98],
-    [-210, -45, -340, 35, -430, 110],
-    [-640, -10, -700, 55, -780, 115],
+    [-205, 10, -355, -18, -565, 22],
+    [-565, 22, -735, 64, -915, 38],
+    [-315, 92, -495, 128, -765, 104],
+    [-220, -48, -325, 25, -395, 92],
+    [-645, -12, -715, 42, -795, 108],
   ];
   parkPaths.forEach(([x1, z1, cx, cz, x2, z2]) => {
     ctx.beginPath();
@@ -602,13 +602,23 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     ctx.stroke();
   });
 
+  // Subtle dappled tree-shadow & garden pools in park & golf roughs
+  for (let i = 0; i < 42; i++) {
+    const px = -980 + hash2d(i * 19.3 + 4.1) * 760;
+    const pz = -230 + hash2d(i * 31.7 + 2.3) * 420;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(42, 68, 36, 0.16)' : 'rgba(62, 92, 50, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(wx(px), wz(pz), ws(24 + (i % 5) * 8), ws(16 + (i % 4) * 7), i * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Biodiversity circular lawn garden
-  ctx.fillStyle = '#7ba667';
+  ctx.fillStyle = '#759f61';
   ctx.beginPath();
   ctx.arc(wx(-640), wz(78), ws(52), 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#ded5c0';
-  ctx.lineWidth = ws(4.5);
+  ctx.strokeStyle = 'rgba(216, 206, 186, 0.85)';
+  ctx.lineWidth = ws(3.8);
   ctx.stroke();
 
   // Wetland lake bed & soft reedy shoreline border (matches exact Shape in CapeTownBackdrop)
@@ -668,20 +678,26 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     }
   }
 
-  // Stadium outer urban plaza & darker shaded parking aprons (breaks up flat pale concrete)
-  ctx.fillStyle = '#aba9a2';
+  // Stadium outer urban plaza & darker shaded parking aprons
+  ctx.fillStyle = '#a4a29b';
   ctx.fillRect(wx(-178), wz(-205), ws(368), ws(422));
-  ctx.fillStyle = 'rgba(72, 80, 88, 0.16)';
+  ctx.fillStyle = 'rgba(66, 74, 82, 0.18)';
   for (let px = -150; px <= 140; px += 22) {
     ctx.fillRect(wx(px), wz(210), ws(14), ws(26));
     ctx.fillRect(wx(px), wz(-232), ws(14), ws(22));
   }
 
-  // V&A Waterfront / Granger Bay harbour apron concrete (slightly warmer, realistic slate/stone mix)
-  ctx.fillStyle = '#b4b1a9';
+  // V&A Waterfront / Granger Bay harbour apron concrete + landscaped plaza patches
+  ctx.fillStyle = '#aaa79f';
   ctx.fillRect(wx(195), wz(-280), ws(1250), ws(550));
-  ctx.fillStyle = '#9aa39c';
-  ctx.fillRect(wx(260), wz(-190), ws(190), ws(120));
+  ctx.fillStyle = '#758b6c';
+  ctx.fillRect(wx(260), wz(-190), ws(170), ws(96));
+  ctx.fillStyle = '#8b9296';
+  ctx.fillRect(wx(470), wz(60), ws(165), ws(125));
+  ctx.fillStyle = 'rgba(240,240,235,0.22)';
+  for (let py = 72; py <= 168; py += 16) {
+    ctx.fillRect(wx(480), wz(py), ws(145), ws(2));
+  }
 
   // V&A Waterfront recessed Victoria & Alfred Basins
   ctx.fillStyle = '#245873';
@@ -695,14 +711,20 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // Green Point / De Waterkant / City Bowl hillside street grid & subtle block courtyards
+  // Green Point / De Waterkant / City Bowl hillside street grid & lush dark-olive garden courtyards
   for (let gx = -980; gx <= 1140; gx += 110) {
-    for (let gz = 320; gz <= 650; gz += 72) {
-      ctx.fillStyle = hash2d(gx * 0.1 + gz * 0.3) > 0.5 ? '#a2a79a' : '#b2b0a6';
-      ctx.fillRect(wx(gx + 10), wz(gz + 8), ws(90), ws(56));
+    for (let gz = 278; gz <= 690; gz += 72) {
+      const h = hash2d(gx * 0.1 + gz * 0.3);
+      ctx.fillStyle = h > 0.65 ? '#6d825b' : h > 0.35 ? '#8e9686' : '#a39f95';
+      ctx.fillRect(wx(gx + 8), wz(gz + 6), ws(94), ws(60));
+      // Subtle private garden inner patch
+      if (h > 0.28) {
+        ctx.fillStyle = 'rgba(62, 86, 52, 0.35)';
+        ctx.fillRect(wx(gx + 18), wz(gz + 16), ws(42), ws(32));
+      }
     }
   }
-  ctx.strokeStyle = '#6c747b';
+  ctx.strokeStyle = '#626a71';
   ctx.lineWidth = ws(7);
   for (let gx = -980; gx <= 1250; gx += 110) {
     ctx.beginPath();
@@ -834,19 +856,34 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     '#697178'
   );
 
-  // Terracotta Fan Walk cleanly connecting Stadium East forecourt straight into roundabout and De Waterkant
+  // Muted warm brick-stone Fan Walk promenade with subtle curblines joining Somerset Rd plaza square at (620,332)
   drawRoad(
     [
-      [184, 30],
-      [198, 120],
+      [186, 40],
+      [198, 122],
       [216, 195],
       [395, 250],
-      [620, 315],
-      [860, 385],
+      [620, 332],
     ],
-    12,
-    '#c67757'
+    14,
+    '#cfc8bc'
   );
+  drawRoad(
+    [
+      [186, 40],
+      [198, 122],
+      [216, 195],
+      [395, 250],
+      [620, 332],
+    ],
+    10,
+    '#a98875'
+  );
+  // De Waterkant pedestrian plaza square anchored seamlessly onto Somerset Rd
+  ctx.fillStyle = '#bfb7aa';
+  ctx.fillRect(wx(590), wz(310), ws(60), ws(44));
+  ctx.fillStyle = '#6c875c';
+  ctx.fillRect(wx(608), wz(322), ws(24), ws(20));
 
   // Signature Green Point double traffic circle at (+216, +195)
   ctx.fillStyle = '#525a62';

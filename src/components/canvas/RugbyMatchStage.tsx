@@ -265,6 +265,73 @@ export function RugbyMatchStage() {
     }
   });
 
+  const mergedProps = useMemo(() => {
+    // Merge 4 corner flag poles into 1 draw call
+    const flagPos: number[] = [];
+    const flagNorm: number[] = [];
+    const flagIdx: number[] = [];
+    const corners: Array<[number, number]> = [
+      [-34, -50],
+      [34, -50],
+      [-34, 50],
+      [34, 50],
+    ];
+    for (const [cx, cz] of corners) {
+      const g = new THREE.CylinderGeometry(0.045, 0.045, 1.5, 6);
+      g.translate(cx, 0.75, cz);
+      const non = g.index ? g.toNonIndexed() : g;
+      const p = non.attributes.position.array as Float32Array;
+      const n = non.attributes.normal.array as Float32Array;
+      const base = flagPos.length / 3;
+      for (let i = 0; i < p.length; i++) flagPos.push(p[i]);
+      for (let i = 0; i < n.length; i++) flagNorm.push(n[i]);
+      for (let i = 0; i < p.length / 3; i++) flagIdx.push(base + i);
+      g.dispose();
+      if (non !== g) non.dispose();
+    }
+    const cornerFlagsGeo = new THREE.BufferGeometry();
+    cornerFlagsGeo.setAttribute('position', new THREE.Float32BufferAttribute(flagPos, 3));
+    cornerFlagsGeo.setAttribute('normal', new THREE.Float32BufferAttribute(flagNorm, 3));
+    cornerFlagsGeo.setIndex(flagIdx);
+
+    // Merge 4 perimeter hoarding backing boxes into 1 draw call
+    const backPos: number[] = [];
+    const backNorm: number[] = [];
+    const backIdx: number[] = [];
+    const backs: Array<[number, number, number, number, number, number]> = [
+      [-39.6, 0.65, 0, 0.36, 1.3, 130.6],
+      [39.6, 0.65, 0, 0.36, 1.3, 130.6],
+      [0, 0.65, -65.6, 79.4, 1.3, 0.36],
+      [0, 0.65, 65.6, 79.4, 1.3, 0.36],
+    ];
+    for (const [bx, by, bz, sx, sy, sz] of backs) {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      g.translate(bx, by, bz);
+      const non = g.index ? g.toNonIndexed() : g;
+      const p = non.attributes.position.array as Float32Array;
+      const n = non.attributes.normal.array as Float32Array;
+      const base = backPos.length / 3;
+      for (let i = 0; i < p.length; i++) backPos.push(p[i]);
+      for (let i = 0; i < n.length; i++) backNorm.push(n[i]);
+      for (let i = 0; i < p.length / 3; i++) backIdx.push(base + i);
+      g.dispose();
+      if (non !== g) non.dispose();
+    }
+    const hoardingBackGeo = new THREE.BufferGeometry();
+    hoardingBackGeo.setAttribute('position', new THREE.Float32BufferAttribute(backPos, 3));
+    hoardingBackGeo.setAttribute('normal', new THREE.Float32BufferAttribute(backNorm, 3));
+    hoardingBackGeo.setIndex(backIdx);
+
+    return { cornerFlagsGeo, hoardingBackGeo };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      mergedProps.cornerFlagsGeo.dispose();
+      mergedProps.hoardingBackGeo.dispose();
+    };
+  }, [mergedProps]);
+
   return (
     <group name="RugbyMatchStage">
       <mesh position={[0, -0.15, 0]} receiveShadow raycast={noopRaycast}>
@@ -285,64 +352,35 @@ export function RugbyMatchStage() {
       <RugbyPosts zPos={-PITCH_DIMS.playLength * 0.5} />
       <RugbyPosts zPos={PITCH_DIMS.playLength * 0.5} />
 
-      {/* 4 touchline corner flags */}
-      {[
-        [-34, -50],
-        [34, -50],
-        [-34, 50],
-        [34, 50],
-      ].map(([cx, cz], idx) => (
-        <mesh key={idx} position={[cx, 0.75, cz]} raycast={noopRaycast}>
-          <cylinderGeometry args={[0.04, 0.04, 1.5, 6]} />
-          <meshStandardMaterial color="#f59e0b" roughness={0.5} />
-        </mesh>
-      ))}
+      {/* 4 touchline corner flags merged into 1 draw call */}
+      <mesh geometry={mergedProps.cornerFlagsGeo} raycast={noopRaycast}>
+        <meshStandardMaterial color="#f59e0b" roughness={0.5} />
+      </mesh>
 
       {/* West touchline covered team technical bench dugouts */}
       <TeamDugout zCenter={-14} accent="#181d24" />
       <TeamDugout zCenter={14} accent="#0b5d40" />
 
-      {/* Textured perimeter LED advertising boards (FrontSide facing pitch + solid dark backing) */}
-      <group position={[-39.6, 0.65, 0]}>
-        <mesh raycast={noopRaycast}>
-          <boxGeometry args={[0.36, 1.3, 130.6]} />
-          <meshStandardMaterial color="#151d26" roughness={0.65} />
-        </mesh>
-        <mesh position={[0.21, 0, 0]} rotation={[0, Math.PI / 2, 0]} raycast={noopRaycast}>
-          <planeGeometry args={[130, 1.24]} />
-          <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
-        </mesh>
-      </group>
-      <group position={[39.6, 0.65, 0]}>
-        <mesh raycast={noopRaycast}>
-          <boxGeometry args={[0.36, 1.3, 130.6]} />
-          <meshStandardMaterial color="#151d26" roughness={0.65} />
-        </mesh>
-        <mesh position={[-0.21, 0, 0]} rotation={[0, -Math.PI / 2, 0]} raycast={noopRaycast}>
-          <planeGeometry args={[130, 1.24]} />
-          <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
-        </mesh>
-      </group>
-      <group position={[0, 0.65, -65.6]}>
-        <mesh raycast={noopRaycast}>
-          <boxGeometry args={[79.4, 1.3, 0.36]} />
-          <meshStandardMaterial color="#151d26" roughness={0.65} />
-        </mesh>
-        <mesh position={[0, 0, 0.21]} raycast={noopRaycast}>
-          <planeGeometry args={[79, 1.24]} />
-          <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
-        </mesh>
-      </group>
-      <group position={[0, 0.65, 65.6]}>
-        <mesh raycast={noopRaycast}>
-          <boxGeometry args={[79.4, 1.3, 0.36]} />
-          <meshStandardMaterial color="#151d26" roughness={0.65} />
-        </mesh>
-        <mesh position={[0, 0, -0.21]} rotation={[0, Math.PI, 0]} raycast={noopRaycast}>
-          <planeGeometry args={[79, 1.24]} />
-          <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
-        </mesh>
-      </group>
+      {/* Solid charcoal hoarding backing boxes merged into 1 draw call + 4 FrontSide pitch-facing LED strips */}
+      <mesh geometry={mergedProps.hoardingBackGeo} raycast={noopRaycast}>
+        <meshStandardMaterial color="#151d26" roughness={0.65} />
+      </mesh>
+      <mesh position={[-39.39, 0.65, 0]} rotation={[0, Math.PI / 2, 0]} raycast={noopRaycast}>
+        <planeGeometry args={[130, 1.24]} />
+        <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
+      </mesh>
+      <mesh position={[39.39, 0.65, 0]} rotation={[0, -Math.PI / 2, 0]} raycast={noopRaycast}>
+        <planeGeometry args={[130, 1.24]} />
+        <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
+      </mesh>
+      <mesh position={[0, 0.65, -65.39]} raycast={noopRaycast}>
+        <planeGeometry args={[79, 1.24]} />
+        <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
+      </mesh>
+      <mesh position={[0, 0.65, 65.39]} rotation={[0, Math.PI, 0]} raycast={noopRaycast}>
+        <planeGeometry args={[79, 1.24]} />
+        <meshStandardMaterial map={hoardingTexture} roughness={0.48} />
+      </mesh>
 
       {/* Two live North & South LED scoreboards tucked neatly beneath the saddle roof rim */}
       <group position={[0, 30.8, -106.5]}>

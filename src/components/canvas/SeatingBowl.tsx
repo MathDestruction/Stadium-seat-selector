@@ -173,6 +173,7 @@ function buildSeatGeometry(): THREE.BufferGeometry {
  */
 function buildAisleStairsGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
+  const normals: number[] = [];
   const indices: number[] = [];
 
   for (const spec of TIER_SPECS) {
@@ -181,78 +182,93 @@ function buildAisleStairsGeometry(): THREE.BufferGeometry {
       const theta = s * span;
       const cos = Math.cos(theta);
       const sin = Math.sin(theta);
-      const tx = -sin * 0.42;
-      const tz = cos * 0.42;
       const wave = spec.minRows === spec.maxRows ? 1 : 0.72 + 0.28 * Math.pow(Math.abs(cos), 1.5);
       const rows = Math.round(spec.maxRows * wave);
+      const yaw = Math.atan2(cos, sin);
 
-      const rx0 = spec.baseRX - 0.5;
-      const rz0 = spec.baseRZ - 0.5;
-      const y0 = spec.baseY - 0.35;
-      const rx1 = spec.baseRX + (rows - 0.5) * spec.tread;
-      const rz1 = spec.baseRZ + (rows - 0.5) * spec.tread;
-      const y1 = spec.baseY + (rows - 0.5) * spec.rise - 0.32;
-
-      const v = positions.length / 3;
-      positions.push(
-        rx0 * cos - tx, y0, rz0 * sin - tz,
-        rx0 * cos + tx, y0, rz0 * sin + tz,
-        rx1 * cos - tx, y1, rz1 * sin - tz,
-        rx1 * cos + tx, y1, rz1 * sin + tz
-      );
-      indices.push(v + 0, v + 2, v + 1, v + 1, v + 2, v + 3);
+      // Crisp stepped concrete stair treads flush with terrace slope
+      for (let r = 0; r < rows; r++) {
+        const rx = spec.baseRX + r * spec.tread;
+        const rz = spec.baseRZ + r * spec.tread;
+        const y = spec.baseY + r * spec.rise - 0.34;
+        appendTransformedBox(
+          positions,
+          normals,
+          indices,
+          rx * cos,
+          y,
+          rz * sin,
+          0.76,
+          0.14,
+          spec.tread * 0.96,
+          0,
+          yaw
+        );
+      }
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * Flush thin dark vomitory tunnel doorways inset along mid-tier walkways (never floating cubes).
+ * Architectural 3D concrete-hooded vomitory portals tucked cleanly into Lower & Upper mid-tier walkways.
+ * Club Tier (tier === 1) stays 100% open so Section 201 rows have zero visual interruptions.
  */
-function buildVomitoriesGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const indices: number[] = [];
+function buildVomitoryPortalsGeometry(): { frame: THREE.BufferGeometry; throat: THREE.BufferGeometry } {
+  const fPos: number[] = [];
+  const fNorm: number[] = [];
+  const fIdx: number[] = [];
+  const tPos: number[] = [];
+  const tNorm: number[] = [];
+  const tIdx: number[] = [];
 
   const configs: Array<{ spec: TierSpec; rowFrac: number; step: number }> = [
-    { spec: TIER_SPECS[0], rowFrac: 0.72, step: 2 },
-    { spec: TIER_SPECS[2], rowFrac: 0.62, step: 2 },
+    { spec: TIER_SPECS[0], rowFrac: 0.78, step: 2 },
+    { spec: TIER_SPECS[2], rowFrac: 0.68, step: 2 },
   ];
 
   for (const cfg of configs) {
     const span = (Math.PI * 2) / cfg.spec.sectionCount;
     for (let s = 0; s < cfg.spec.sectionCount; s += cfg.step) {
-      const theta = s * span; // Place doorways aligned with radial aisles instead of blocking center rows!
+      const theta = s * span;
       const cos = Math.cos(theta);
       const sin = Math.sin(theta);
-      const tx = -sin * 1.1;
-      const tz = cos * 1.1;
+      const yaw = Math.atan2(cos, sin);
       const rIdx = cfg.spec.minRows * cfg.rowFrac;
       const rx = cfg.spec.baseRX + rIdx * cfg.spec.tread;
       const rz = cfg.spec.baseRZ + rIdx * cfg.spec.tread;
-      const yBot = cfg.spec.baseY + rIdx * cfg.spec.rise - 0.35;
-      const yTop = yBot + 1.55;
+      const y = cfg.spec.baseY + rIdx * cfg.spec.rise - 0.15;
+      const cx = rx * cos;
+      const cz = rz * sin;
+      const tx = -sin;
+      const tz = cos;
 
-      const v = positions.length / 3;
-      positions.push(
-        rx * cos - tx, yBot, rz * sin - tz,
-        rx * cos + tx, yBot, rz * sin + tz,
-        rx * cos - tx, yTop, rz * sin - tz,
-        rx * cos + tx, yTop, rz * sin + tz
-      );
-      indices.push(v + 0, v + 1, v + 2, v + 1, v + 3, v + 2);
+      // Top lintel hood + left & right jamb walls (flush light concrete)
+      appendTransformedBox(fPos, fNorm, fIdx, cx, y + 1.05, cz, 2.25, 0.28, 0.65, 0, yaw);
+      appendTransformedBox(fPos, fNorm, fIdx, cx - tx * 1.0, y + 0.45, cz - tz * 1.0, 0.26, 1.05, 0.65, 0, yaw);
+      appendTransformedBox(fPos, fNorm, fIdx, cx + tx * 1.0, y + 0.45, cz + tz * 1.0, 0.26, 1.05, 0.65, 0, yaw);
+
+      // Recessed dark doorway interior tucked slightly behind concrete frame
+      appendTransformedBox(tPos, tNorm, tIdx, cx + cos * 0.18, y + 0.44, cz + sin * 0.18, 1.74, 0.96, 0.22, 0, yaw);
     }
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  const frame = new THREE.BufferGeometry();
+  frame.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  frame.setAttribute('normal', new THREE.Float32BufferAttribute(fNorm, 3));
+  frame.setIndex(fIdx);
+
+  const throat = new THREE.BufferGeometry();
+  throat.setAttribute('position', new THREE.Float32BufferAttribute(tPos, 3));
+  throat.setAttribute('normal', new THREE.Float32BufferAttribute(tNorm, 3));
+  throat.setIndex(tIdx);
+
+  return { frame, throat };
 }
 
 /**
@@ -303,9 +319,13 @@ export function SeatingBowl() {
   const terraceGeos = useMemo(() => TIER_SPECS.map((spec) => buildTierTerraceGeometry(spec)), []);
   const seatGeo = useMemo(() => buildSeatGeometry(), []);
   const aisleStairsGeo = useMemo(() => buildAisleStairsGeometry(), []);
-  const vomitoriesGeo = useMemo(() => buildVomitoriesGeometry(), []);
+  const vomitories = useMemo(() => buildVomitoryPortalsGeometry(), []);
   const suiteWallGeo = useMemo(() => buildClubSuiteWallGeometry(), []);
-  const beaconGeo = useMemo(() => new THREE.CylinderGeometry(0.16, 0.05, 2.7, 8), []);
+  const beaconGeo = useMemo(() => {
+    const g = new THREE.ConeGeometry(0.24, 0.58, 6);
+    g.rotateX(Math.PI);
+    return g;
+  }, []);
 
   const balustradeGeo = useMemo(() => {
     const pts: THREE.Vector3[] = [];
@@ -377,7 +397,6 @@ export function SeatingBowl() {
         } else if (seat.tier === 1) {
           tempColor.copy(MOSAIC_CLUB_PALETTE[Math.floor(hash01(seat.id * 17.1) * MOSAIC_CLUB_PALETTE.length)]);
         } else {
-          // Iconic Cape Town Stadium silver-slate/coastal-blue dappled mosaic speckle
           const idx = Math.floor(hash01(seat.id * 29.7 + seat.row * 3.1) * MOSAIC_PALETTE.length);
           tempColor.copy(MOSAIC_PALETTE[idx]);
         }
@@ -433,7 +452,7 @@ export function SeatingBowl() {
     visible.forEach((seatId, idx) => {
       const seat = dataset.seatMap.get(seatId);
       if (!seat) return;
-      dummy.position.set(seat.pos[0], seat.pos[1] + 2.3, seat.pos[2]);
+      dummy.position.set(seat.pos[0], seat.pos[1] + 1.24, seat.pos[2]);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -448,7 +467,8 @@ export function SeatingBowl() {
       terraceGeos.forEach((g) => g.dispose());
       seatGeo.dispose();
       aisleStairsGeo.dispose();
-      vomitoriesGeo.dispose();
+      vomitories.frame.dispose();
+      vomitories.throat.dispose();
       suiteWallGeo.dispose();
       beaconGeo.dispose();
       balustradeGeo.dispose();
@@ -462,7 +482,7 @@ export function SeatingBowl() {
     seatGeo,
     suiteWallGeo,
     terraceGeos,
-    vomitoriesGeo,
+    vomitories,
   ]);
 
   const handlePointerDown = useCallback((e: ThreeEvent<PointerEvent>) => {
@@ -569,9 +589,12 @@ export function SeatingBowl() {
         <meshStandardMaterial color="#8f9aa5" roughness={0.92} metalness={0.03} />
       </mesh>
 
-      {/* Dark vomitory entrance portals in Lower & Upper tiers (1 draw call) */}
-      <mesh geometry={vomitoriesGeo} raycast={noopRaycast}>
-        <meshStandardMaterial color="#1b232c" roughness={0.95} metalness={0.05} />
+      {/* Concrete-hooded vomitory entrance portals in Lower & Upper tiers (2 draw calls) */}
+      <mesh geometry={vomitories.frame} receiveShadow raycast={noopRaycast}>
+        <meshStandardMaterial color="#c6cdd4" roughness={0.88} metalness={0.04} />
+      </mesh>
+      <mesh geometry={vomitories.throat} raycast={noopRaycast}>
+        <meshStandardMaterial color="#1e2730" roughness={0.96} metalness={0.04} />
       </mesh>
 
       {/* 200-level VIP glazed hospitality suites behind Club Tier (1 draw call) */}
@@ -607,9 +630,9 @@ export function SeatingBowl() {
         <meshStandardMaterial roughness={0.58} metalness={0.08} />
       </instancedMesh>
 
-      {/* Selected seat green pin beacons in Stage 2 (max 6 instances, 1 draw call) */}
+      {/* Selected seat compact emerald pin markers in Stage 2 (max 6 instances, 1 draw call) */}
       <instancedMesh ref={beaconsRef} args={[beaconGeo, undefined, 6]} raycast={noopRaycast}>
-        <meshBasicMaterial color="#16a34a" />
+        <meshBasicMaterial color="#22c55e" />
       </instancedMesh>
     </group>
   );
