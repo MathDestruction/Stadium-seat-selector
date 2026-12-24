@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useMemo } from 'react';
+import { Suspense, useEffect, useMemo } from 'react';
 import { Environment, Lightformer } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -18,9 +18,9 @@ function CoastalSkyDome() {
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        uTopColor: { value: new THREE.Color('#5f9bd1') },
-        uMidColor: { value: new THREE.Color('#a7cde9') },
-        uHorizonColor: { value: new THREE.Color('#e1edf7') },
+        uTopColor: { value: new THREE.Color('#3b82c4') },
+        uMidColor: { value: new THREE.Color('#8ec0e8') },
+        uHorizonColor: { value: new THREE.Color('#dcecf8') },
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldPos;
@@ -37,16 +37,22 @@ function CoastalSkyDome() {
         varying vec3 vWorldPos;
         void main() {
           float h = normalize(vWorldPos).y;
-          vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.25, max(h, 0.0)));
-          col = mix(col, uTopColor, smoothstep(0.22, 0.78, max(h, 0.0)));
+          vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.24, max(h, 0.0)));
+          col = mix(col, uTopColor, smoothstep(0.2, 0.72, max(h, 0.0)));
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
   }, []);
 
+  useEffect(() => {
+    return () => {
+      skyMaterial.dispose();
+    };
+  }, [skyMaterial]);
+
   return (
-    <mesh material={skyMaterial} scale={2800} raycast={() => null}>
+    <mesh material={skyMaterial} scale={6200} raycast={() => null}>
       <sphereGeometry args={[1, 24, 16]} />
     </mesh>
   );
@@ -62,42 +68,42 @@ export function StadiumCanvas() {
           antialias: true,
           powerPreference: 'high-performance',
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.04,
+          toneMappingExposure: 1.02,
         }}
         camera={{
           position: LANDING_POSE.position,
           fov: LANDING_POSE.fov,
           near: 0.4,
-          far: 3800,
+          far: 7500,
         }}
       >
-        <color attach="background" args={['#cfe3f5']} />
-        <fog attach="fog" args={['#d4e6f5', 430, 2150]} />
+        <color attach="background" args={['#cde2f4']} />
+        <fog attach="fog" args={['#d8eaf8', 1400, 5600]} />
 
         {/* Crisp Southern Hemisphere Cape Town afternoon daylight */}
-        <hemisphereLight args={['#c8e5ff', '#7d9174', 0.92]} />
+        <hemisphereLight args={['#c8e5ff', '#6c7f62', 0.85]} />
         <directionalLight
-          position={[-190, 250, -170]}
-          intensity={2.1}
-          color="#fff7e6"
+          position={[-240, 310, -220]}
+          intensity={2.25}
+          color="#fff4df"
           castShadow
           shadow-mapSize-width={2048}
           shadow-mapSize-height={2048}
-          shadow-camera-left={-220}
-          shadow-camera-right={220}
-          shadow-camera-top={220}
-          shadow-camera-bottom={-220}
-          shadow-camera-near={60}
-          shadow-camera-far={720}
+          shadow-camera-left={-260}
+          shadow-camera-right={260}
+          shadow-camera-top={260}
+          shadow-camera-bottom={-260}
+          shadow-camera-near={80}
+          shadow-camera-far={900}
           shadow-bias={-0.0005}
         />
-        <directionalLight position={[180, 120, 190]} intensity={0.48} color="#dbeeff" />
+        <directionalLight position={[220, 140, 240]} intensity={0.44} color="#cfe6ff" />
 
         {/* Offline procedural IBL environment (no external HDRI network fetch) */}
-        <Environment resolution={128} environmentIntensity={0.38}>
-          <Lightformer form="ring" intensity={1.8} position={[0, 12, 0]} rotation={[Math.PI / 2, 0, 0]} scale={22} color="#b7dcff" />
-          <Lightformer form="circle" intensity={2.4} position={[-12, 10, -10]} scale={6} color="#fff5dc" />
-          <Lightformer form="rect" intensity={0.8} position={[0, -6, 0]} rotation={[-Math.PI / 2, 0, 0]} scale={[30, 30, 1]} color="#889882" />
+        <Environment resolution={128} environmentIntensity={0.42}>
+          <Lightformer form="ring" intensity={1.9} position={[0, 12, 0]} rotation={[Math.PI / 2, 0, 0]} scale={22} color="#b7dcff" />
+          <Lightformer form="circle" intensity={2.6} position={[-14, 11, -12]} scale={6} color="#fff5dc" />
+          <Lightformer form="rect" intensity={0.85} position={[0, -6, 0]} rotation={[-Math.PI / 2, 0, 0]} scale={[30, 30, 1]} color="#7a8c72" />
         </Environment>
 
         <CoastalSkyDome />

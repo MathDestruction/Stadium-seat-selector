@@ -130,14 +130,14 @@ def run_stage_1(port: int) -> int:
         print("LANDING:", json.dumps(info_landing))
         page.screenshot(path=str(ARTIFACT_DIR / "01_landing_hero.png"))
 
-        # Orbit smoothly to showcase Table Mountain (+Z), Signal Hill (-X/+Z), and Table Bay (-Z)
-        drag_canvas(page, -180, 14, steps=8)
+        # Smooth wider orbit to showcase Table Mountain (+Z), Signal Hill/Lion's Head (-X/+Z), Green Point Park, Athletics Track & Table Bay (-Z)
+        drag_canvas(page, -220, 12, steps=10)
         wait_frames(page, 1.5)
         page.screenshot(path=str(ARTIFACT_DIR / "02_landing_orbit_mountain.png"))
 
         # Click "Select seats" -> zooms in and fades roof semi-transparent
         page.locator("#btn-select-seats").click()
-        wait_frames(page, 1.6)
+        wait_frames(page, 1.8)
         page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
         wait_frames(page, 1.4)
 
@@ -179,7 +179,7 @@ def run_stage_1(port: int) -> int:
             }"""
         )
         print("FOCUS_SECTION:", json.dumps(focus_info))
-        wait_frames(page, 1.0)
+        wait_frames(page, 1.2)
         page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
         wait_frames(page, 1.2)
 
@@ -206,11 +206,11 @@ def run_stage_1(port: int) -> int:
         btn_pov = page.locator("#btn-view-from-seat")
         if btn_pov.is_enabled():
             btn_pov.click()
-            wait_frames(page, 1.2)
+            wait_frames(page, 1.4)
             page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
             wait_frames(page, 1.6)
             # Gentle drag-to-look pan inside seated POV so video shows live look-around
-            drag_canvas(page, -90, 12, steps=6)
+            drag_canvas(page, -95, 10, steps=6)
             wait_frames(page, 1.0)
             info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
             print("SEATED:", json.dumps(info_seated))
@@ -224,10 +224,35 @@ def run_stage_1(port: int) -> int:
             info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
             page.screenshot(path=str(ARTIFACT_DIR / "06_seated_pov_match.png"))
 
-        # Grab final metrics and close cleanly so video flushes
         final_info = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
         video = page.video
         context.close()
+
+        # Separate non-recorded diagnostic pass for 4 reference-matched multi-angle screenshots
+        diag_ctx = browser.new_context(viewport={"width": 1280, "height": 720})
+        diag_page = diag_ctx.new_page()
+        diag_page.on("console", on_console)
+        diag_page.on("pageerror", lambda err: page_errors.append(str(err)))
+        diag_page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        wait_for_debug_ready(diag_page, 60.0)
+        wait_frames(diag_page, 2.5)
+
+        diag_shots = [
+            ("07_aerial_signal_hill_overlook.png", [-620, 260, 560], [-140, 12, -120]),
+            ("08_aerial_waterfront_panorama.png", [820, 290, -240], [-80, 18, 120]),
+            ("09_podium_street_approach.png", [210, 42, -255], [0, 26, 0]),
+            ("10_bowl_mountain_rim_view.png", [0, 25, -80], [20, 4, 200]),
+        ]
+        for fname, pos, tgt in diag_shots:
+            diag_page.evaluate(
+                "([p, t]) => window.__STADIUM_DEBUG__.setCamera(p, t)",
+                [pos, tgt],
+            )
+            wait_frames(diag_page, 1.8)
+            diag_page.screenshot(path=str(ARTIFACT_DIR / fname))
+            print("DIAG_SHOT:", fname)
+
+        diag_ctx.close()
         browser.close()
         webm_path = Path(video.path())
 

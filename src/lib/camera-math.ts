@@ -11,9 +11,9 @@ export interface CameraPose {
  * framed by Signal Hill/Lion's Head (-X/+Z) and Table Mountain (+Z) behind.
  */
 export const LANDING_POSE: CameraPose = {
-  position: [-225, 108, -280],
-  target: [0, 26, 20],
-  fov: 46,
+  position: [-235, 138, -345],
+  target: [12, 22, 42],
+  fov: 49,
 };
 
 export const EXPLORE_POSE: CameraPose = {
