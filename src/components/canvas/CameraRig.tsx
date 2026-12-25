@@ -1,30 +1,28 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { OrbitControls } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
-  EXPLORE_POSE,
-  LANDING_POSE,
+  getExplorePose,
+  getLandingPose,
   ZOOM_EXPLORE_THRESHOLD,
   ZOOM_LANDING_THRESHOLD,
-  evalFlightArc,
+  evaluateFlight,
   getSeatedPovPose,
   getSectionFocusPose,
   type CameraPose,
 } from '@/lib/camera-math';
+import { useReducedMotion } from '@/lib/use-reduced-motion';
 import { getStadiumDataset } from '@/lib/stadium-data';
 import { transientScene, useStadiumStore } from '@/stores/stadium-store';
 
 interface ActiveFlight {
-  fromPos: [number, number, number];
-  toPos: [number, number, number];
-  fromTarget: [number, number, number];
-  toTarget: [number, number, number];
-  fromFov: number;
-  toFov: number;
+  from: CameraPose;
+  to: CameraPose;
+  turn: boolean;
   elapsed: number;
   duration: number;
   arcLift: number;
@@ -45,6 +43,7 @@ declare global {
         focusedSectionId: number | null;
         hideRoof: boolean;
         cameraPos: [number, number, number];
+        fov: number;
         roofOpacity: number;
         isFlying: boolean;
       };
@@ -56,10 +55,12 @@ declare global {
 }
 
 export function CameraRig() {
-  const { camera, gl, scene } = useThree();
+  const { camera, gl, size, invalidate } = useThree();
+  const aspect = size.width / Math.max(1, size.height);
+  const reduceMotion = useReducedMotion();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const flightRef = useRef<ActiveFlight | null>(null);
-  const prevKeyRef = useRef<string>('');
+  const prevKeyRef = useRef('');
   const seatedDragRef = useRef<{ active: boolean; x: number; y: number }>({
     active: false,
     x: 0,
@@ -68,76 +69,88 @@ export function CameraRig() {
 
   const stage = useStadiumStore((s) => s.stage);
   const focusedSectionId = useStadiumStore((s) => s.focusedSectionId);
-  const activePovSeatId = useStadiumStore((s) => s.activePovSeatId);
+  const activePovSeatId = useStadiumStore((s) => s.stage === 'seated' ? s.activePovSeatId : null);
 
   const lookTargetVec = useRef(new THREE.Vector3());
 
-  const startFlight = (pose: CameraPose, duration = 0.95, arcLift = 20) => {
+  // Set the look direction directly. OrbitControls clamps an intermediate
+  // target to its stage limits, which used to cause jumps near a seat.
+  const applyPose = useCallback((pose: CameraPose) => {
+    const lens = camera as THREE.PerspectiveCamera;
+    lens.position.set(...pose.position);
+    controlsRef.current?.target.set(...pose.target);
+    lens.lookAt(...pose.target);
+    if (lens.fov !== pose.fov) {
+      lens.fov = pose.fov;
+      lens.updateProjectionMatrix();
+    }
+  }, [camera]);
+
+  const moveTo = useCallback((to: CameraPose, duration: number, arcLift: number, turn = false) => {
     const controls = controlsRef.current;
-    const fromTarget: [number, number, number] = controls
-      ? [controls.target.x, controls.target.y, controls.target.z]
-      : [...transientScene.camTarget];
-    const persp = camera as THREE.PerspectiveCamera;
-    flightRef.current = {
-      fromPos: [camera.position.x, camera.position.y, camera.position.z],
-      toPos: pose.position,
-      fromTarget,
-      toTarget: pose.target,
-      fromFov: persp.fov,
-      toFov: pose.fov,
-      elapsed: 0,
-      duration,
-      arcLift,
+    invalidate();
+    const from: CameraPose = {
+      position: camera.position.toArray(),
+      target: controls?.target.toArray() ?? [...transientScene.camTarget],
+      fov: (camera as THREE.PerspectiveCamera).fov,
     };
-  };
-
-  // Trigger smooth camera flights on stage / focusedSection / activePovSeat changes
-  useEffect(() => {
-    const key = `${stage}:${focusedSectionId ?? ''}:${activePovSeatId ?? ''}`;
-    if (prevKeyRef.current === key) return;
-    const isInitial = prevKeyRef.current === '';
-    prevKeyRef.current = key;
-
-    if (isInitial) {
-      camera.position.set(...LANDING_POSE.position);
-      if (controlsRef.current) {
-        controlsRef.current.target.set(...LANDING_POSE.target);
-        controlsRef.current.update();
-      }
+    if (controls?.enableDamping) {
+      // Drain any momentum from a preceding drag before taking over the lens.
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = true;
+      applyPose(from);
+    }
+    if (reduceMotion || duration === 0) {
+      flightRef.current = null;
+      applyPose(to);
       return;
     }
+    flightRef.current = {from, to, elapsed: 0, duration, arcLift, turn};
+  }, [applyPose, camera, invalidate, reduceMotion]);
 
+  useLayoutEffect(() => {
+    const pov = activePovSeatId;
+    const key = [stage, focusedSectionId, pov].join('/');
+    const previous = prevKeyRef.current;
+    const resize = !previous || previous === key;
+    const wasSeated = previous.startsWith('seated/');
+    prevKeyRef.current = key;
     const ds = getStadiumDataset();
+
     if (stage === 'landing') {
-      startFlight(LANDING_POSE, 1.0, 22);
+      moveTo(getLandingPose(aspect), resize ? 0 : 1, 22);
     } else if (stage === 'explore') {
-      startFlight(EXPLORE_POSE, 0.9, 18);
+      moveTo(getExplorePose(aspect), resize ? 0 : 0.95, 18);
     } else if (stage === 'section' && focusedSectionId !== null) {
-      const sec = ds.sectionMap.get(focusedSectionId);
-      if (sec) startFlight(getSectionFocusPose(sec), 0.95, 16);
-    } else if (stage === 'seated' && activePovSeatId !== null) {
-      const seat = ds.seatMap.get(activePovSeatId);
-      if (seat) {
+      const section = ds.sectionMap.get(focusedSectionId);
+      if (section) moveTo(getSectionFocusPose(section, aspect), resize ? 0 : 1.05, wasSeated ? 4 : 12, wasSeated);
+    } else if (pov !== null) {
+      const seat = ds.seatMap.get(pov);
+      if (!seat) return;
+      const pose = getSeatedPovPose(seat);
+      if (!resize) {
         transientScene.seatedYaw = 0;
         transientScene.seatedPitch = 0;
-        transientScene.seatedFov = 58;
-        startFlight(getSeatedPovPose(seat), 0.95, 6);
+        transientScene.seatedFov = pose.fov;
       }
+      moveTo(pose, resize ? 0 : wasSeated ? 0.42 : 1.35, wasSeated ? 0.1 : 4, true);
     }
-  }, [activePovSeatId, camera, focusedSectionId, stage]);
+  }, [activePovSeatId, aspect, focusedSectionId, moveTo, stage]);
 
   // Drag-to-look & FOV zoom when in Stage 3 ('seated')
   useEffect(() => {
     const dom = gl.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (useStadiumStore.getState().stage !== 'seated') return;
+      if (useStadiumStore.getState().stage !== 'seated' || flightRef.current) return;
       seatedDragRef.current = { active: true, x: e.clientX, y: e.clientY };
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!seatedDragRef.current.active || useStadiumStore.getState().stage !== 'seated') return;
       const dx = e.clientX - seatedDragRef.current.x;
       const dy = e.clientY - seatedDragRef.current.y;
+      invalidate();
       seatedDragRef.current.x = e.clientX;
       seatedDragRef.current.y = e.clientY;
 
@@ -158,6 +171,7 @@ export function CameraRig() {
     const onWheel = (e: WheelEvent) => {
       if (useStadiumStore.getState().stage !== 'seated') return;
       e.preventDefault();
+      invalidate();
       transientScene.seatedFov = THREE.MathUtils.clamp(
         transientScene.seatedFov + e.deltaY * 0.03,
         38,
@@ -168,17 +182,19 @@ export function CameraRig() {
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('wheel', onWheel);
     };
-  }, [gl]);
+  }, [gl, invalidate]);
 
-  // Expose read-only QA & recording debug interface on window
+  // The recording harness uses these for reproducible camera views.
   useEffect(() => {
     const ds = getStadiumDataset();
     window.__STADIUM_DEBUG__ = {
@@ -200,12 +216,14 @@ export function CameraRig() {
             Number(camera.position.y.toFixed(1)),
             Number(camera.position.z.toFixed(1)),
           ],
+          fov: (camera as THREE.PerspectiveCamera).fov,
           roofOpacity: Number(transientScene.roofOpacityCurrent.toFixed(2)),
           isFlying: flightRef.current !== null,
         };
       },
       setCamera: (pos, target) => {
         flightRef.current = null;
+        invalidate();
         camera.position.set(...pos);
         if (controlsRef.current) {
           controlsRef.current.target.set(...target);
@@ -213,30 +231,21 @@ export function CameraRig() {
         }
       },
       snapFlight: () => {
+        invalidate();
         const flight = flightRef.current;
-        const persp = camera as THREE.PerspectiveCamera;
         if (flight) {
-          camera.position.set(...flight.toPos);
-          if (controlsRef.current) {
-            controlsRef.current.target.set(...flight.toTarget);
-            controlsRef.current.update();
-          } else {
-            camera.lookAt(...flight.toTarget);
-          }
-          persp.fov = flight.toFov;
-          persp.updateProjectionMatrix();
+          applyPose(flight.to);
           flightRef.current = null;
         }
         const st = useStadiumStore.getState().stage;
-        transientScene.roofOpacityCurrent = st === 'landing' || st === 'seated' ? 0.94 : 0.16;
+        transientScene.roofOpacityCurrent = st === 'landing' || st === 'seated' ? 0.94 : 0;
       },
       store: useStadiumStore,
     };
-    void scene;
     return () => {
       delete window.__STADIUM_DEBUG__;
     };
-  }, [camera, gl, scene]);
+  }, [applyPose, camera, gl, invalidate]);
 
   useFrame((_, rawDelta) => {
     const delta = Math.min(rawDelta, 0.1);
@@ -247,9 +256,9 @@ export function CameraRig() {
     if (transientScene.resetRequested > 0) {
       transientScene.resetRequested = 0;
       if (state.stage === 'landing') {
-        startFlight(LANDING_POSE, 0.85, 16);
+        moveTo(getLandingPose(aspect), 0.85, 16);
       } else {
-        state.returnToLanding();
+        queueMicrotask(state.returnToLanding);
       }
     }
 
@@ -266,20 +275,7 @@ export function CameraRig() {
     if (flight) {
       flight.elapsed += delta;
       const t = Math.min(1, flight.elapsed / flight.duration);
-      const pos = evalFlightArc(flight.fromPos, flight.toPos, t, flight.arcLift);
-      const tgt = evalFlightArc(flight.fromTarget, flight.toTarget, t, 0);
-
-      camera.position.set(pos[0], pos[1], pos[2]);
-      if (controls) {
-        controls.target.set(tgt[0], tgt[1], tgt[2]);
-        controls.update();
-      } else {
-        camera.lookAt(tgt[0], tgt[1], tgt[2]);
-      }
-
-      persp.fov = THREE.MathUtils.lerp(flight.fromFov, flight.toFov, t);
-      persp.updateProjectionMatrix();
-
+      applyPose(evaluateFlight(flight.from, flight.to, t, flight.arcLift, flight.turn));
       if (t >= 1) flightRef.current = null;
     } else if (state.stage === 'seated' && state.activePovSeatId !== null) {
       // Exact spherical forward vector facing center spot (zero Euler sign ambiguity)
@@ -305,18 +301,21 @@ export function CameraRig() {
           pose.position[2] + cosP * Math.cos(yaw) * 40
         );
         camera.lookAt(lookTargetVec.current);
+        controls?.target.copy(lookTargetVec.current);
 
         if (Math.abs(persp.fov - transientScene.seatedFov) > 0.05) {
-          persp.fov = THREE.MathUtils.lerp(persp.fov, transientScene.seatedFov, 1 - Math.exp(-delta * 10));
+          persp.fov = reduceMotion
+            ? transientScene.seatedFov
+            : THREE.MathUtils.lerp(persp.fov, transientScene.seatedFov, 1 - Math.exp(-delta * 10));
           persp.updateProjectionMatrix();
         }
       }
     } else if (controls) {
       const dist = camera.position.distanceTo(controls.target);
       if (state.stage === 'landing' && dist < ZOOM_EXPLORE_THRESHOLD) {
-        state.enterExplore();
+        queueMicrotask(state.enterExplore);
       } else if (state.stage === 'explore' && dist > ZOOM_LANDING_THRESHOLD) {
-        state.returnToLanding();
+        queueMicrotask(state.returnToLanding);
       }
     }
 
@@ -328,7 +327,7 @@ export function CameraRig() {
     transientScene.camRadius = Math.hypot(camera.position.x, camera.position.z);
   });
 
-  const minDistance = stage === 'section' ? 45 : 110;
+  const minDistance = stage === 'section' ? 8 : 110;
   const maxDistance = stage === 'section' ? 175 : 520;
   const maxPolarAngle = stage === 'section' ? Math.PI * 0.48 : Math.PI * 0.46;
 
@@ -337,7 +336,7 @@ export function CameraRig() {
       ref={controlsRef}
       makeDefault
       enabled={stage !== 'seated'}
-      enableDamping
+      enableDamping={!reduceMotion}
       dampingFactor={0.07}
       enablePan={stage === 'section'}
       minDistance={minDistance}

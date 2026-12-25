@@ -1,3 +1,5 @@
+import { MathUtils, Vector3 } from 'three';
+import { getStadiumDataset } from './stadium-data';
 import type { SeatMeta, SectionMeta } from '@/types/stadium';
 
 export interface CameraPose {
@@ -6,50 +8,93 @@ export interface CameraPose {
   fov: number;
 }
 
-/**
- * Establishing NW hero shot showing Cape Town Stadium centered,
- * framed by Signal Hill/Lion's Head (-X/+Z) and Table Mountain (+Z) behind.
- */
+// Keep the skyline above the saddle roof. The landing lens is 37° at 16:10.
 export const LANDING_POSE: CameraPose = {
   position: [-235, 138, -345],
-  target: [12, 22, 42],
-  fov: 49,
+  target: [6, 39, -4],
+  fov: 37,
 };
 
 export const EXPLORE_POSE: CameraPose = {
-  position: [-128, 118, -148],
-  target: [0, 10, 0],
-  fov: 44,
+  position: [-155, 184, -68],
+  target: [-7, 1, -3],
+  fov: 47,
 };
 
 export const ZOOM_EXPLORE_THRESHOLD = 245;
 export const ZOOM_LANDING_THRESHOLD = 280;
 
-/**
- * Places camera cleanly in front of the focused section (~58-68m away inside the bowl)
- * looking squarely at its center so individual seats and rows are large and easy to click.
- */
-export function getSectionFocusPose(section: SectionMeta): CameraPose {
-  const cx = section.centerPos[0];
-  const cy = section.centerPos[1];
-  const cz = section.centerPos[2];
-  const len = Math.hypot(cx, cz) || 1;
-  // Inward radial unit vector pointing toward pitch center
-  const inX = -cx / len;
-  const inZ = -cz / len;
-  // Stand ~54m in front of the section (closer for Lower, slightly wider for Upper)
-  const standOff = section.tier === 0 ? 48 : section.tier === 1 ? 52 : 58;
-  // Tangent offset gives a flattering slight 3/4 view across the rows
-  const tanX = -inZ * 10;
-  const tanZ = inX * 10;
-  const camX = cx + inX * standOff + tanX;
-  const camZ = cz + inZ * standOff + tanZ;
-  const camY = Math.max(20, cy + (section.tier === 0 ? 15 : 13));
+// Constrain the horizontal field as screens narrow, without changing the
+// orbit radius (it controls switching between the two stadium stages).
+function fitLens(pose: CameraPose, aspect: number, minHalfWidth: number) {
+  const half = Math.tan(MathUtils.degToRad(pose.fov / 2));
+  const tan = Math.max(half, minHalfWidth / Math.max(aspect, 0.1));
+  return { ...pose, fov: MathUtils.radToDeg(2 * Math.atan(tan)) };
+}
 
+export function getLandingPose(aspect: number): CameraPose {
+  // A higher vantage shows more of the roof in portrait.
+  const portrait = MathUtils.smoothstep(1 - aspect, 0, 0.55);
+  const pose: CameraPose = {
+    position: [-235, 138 + 65 * portrait, -345],
+    target: [6, 39 - 31 * portrait, -4],
+    fov: LANDING_POSE.fov,
+  };
+  return fitLens(pose, aspect, Math.max(0.37, Math.min(0.6, aspect / 3)));
+}
+
+export function getExplorePose(aspect: number): CameraPose {
+  // Turn the long axis up the screen in portrait.
+  const t = MathUtils.smoothstep(1.35 - aspect, 0, 0.7);
+  const pose: CameraPose = {
+    position: [-155 + 135 * t, 184 + 36 * t, -68 - 57 * t],
+    target: [-7 + 6 * t, 1, -3 - 3 * t],
+    fov: EXPLORE_POSE.fov,
+  };
+  return fitLens(pose, aspect, 0.6 - 0.1 * t);
+}
+
+/**
+ * Face the actual row chord. The side and end blocks have different widths
+ * and depths, so a fixed distance or lens won't give a consistent close-up.
+ */
+export function getSectionFocusPose(section: SectionMeta, aspect = 1.6): CameraPose {
+  const seats = getStadiumDataset().seatsBySection.get(section.id)!;
+  const middle = Math.floor(section.rows / 2) * section.seatsPerRow;
+  const start = seats[middle].pos;
+  const end = seats[middle + section.seatsPerRow - 1].pos;
+  const along = new Vector3(...end).sub(new Vector3(...start));
+  const width = along.length();
+  along.normalize();
+  const center = new Vector3(...section.centerPos);
+  const position = center.clone()
+    .addScaledVector(new Vector3(-along.z, 0, along.x), Math.max(23, width * 1.17))
+    .addScaledVector(along, -width * 0.12);
+  position.y = Math.max(20, center.y + 11);
+  const forward = center.clone().sub(position).normalize();
+  const right = new Vector3().crossVectors(forward, new Vector3(0, 1, 0)).normalize();
+  const up = new Vector3().crossVectors(right, forward);
+  const relative = new Vector3();
+  let left = 0, rightmost = 0, vertical = 0;
+  // Evaluate chair bases and the space above their backs for the selection pins.
+  for (const seat of seats) {
+    for (const height of [0, 1.4]) {
+      relative.set(...seat.pos).sub(position);
+      relative.y += height;
+      const depth = relative.dot(forward);
+      const x = relative.dot(right) / depth;
+      left = Math.min(left, x);
+      rightmost = Math.max(rightmost, x);
+      vertical = Math.max(vertical, Math.abs(relative.dot(up)) / depth);
+    }
+  }
+  const widthFraction = MathUtils.lerp(0.84, 0.6, MathUtils.smoothstep(aspect, 0.65, 1.55));
+  const horizontal = Math.max((rightmost - left) / (2 * widthFraction), -left / 0.9, rightmost / 0.9);
+  const tangent = Math.max(horizontal / Math.max(0.1, aspect), vertical / 0.61);
   return {
-    position: [camX, camY, camZ],
-    target: [cx, cy, cz],
-    fov: 44,
+    position: position.toArray(),
+    target: section.centerPos,
+    fov: MathUtils.radToDeg(2 * Math.atan(tangent)),
   };
 }
 
@@ -90,4 +135,37 @@ export function evalFlightArc(
     inv * inv * from[1] + 2 * inv * u * ctrlY + u * u * to[1],
     inv * inv * from[2] + 2 * inv * u * ctrlZ + u * u * to[2],
   ];
+}
+
+/**
+ * A row faces the opposite way to a spectator. Interpolating two targets
+ * directly in that turn makes the lens dive towards the floor, then flip.
+ * Rotate around the horizon instead, keeping the pitch in view.
+ */
+export function evaluateFlight(
+  from: CameraPose, to: CameraPose, t: number, lift: number, turn: boolean
+): CameraPose {
+  if (t <= 0) return from;
+  if (t >= 1) return to;
+  const position = evalFlightArc(from.position, to.position, t, lift);
+  const u = easeInOutCubic(t);
+  const fov = MathUtils.lerp(from.fov, to.fov, u);
+  if (!turn) return {position, target: evalFlightArc(from.target, to.target, t, 0), fov};
+
+  const a = new Vector3(...from.target).sub(new Vector3(...from.position));
+  const b = new Vector3(...to.target).sub(new Vector3(...to.position));
+  const yawA = Math.atan2(a.x, a.z);
+  const change = Math.atan2(b.x, b.z) - yawA;
+  const pan = MathUtils.smoothstep(t, 0, 1);
+  const yaw = yawA + Math.atan2(Math.sin(change), Math.cos(change)) * pan;
+  const distance = MathUtils.lerp(Math.hypot(a.x, a.z), Math.hypot(b.x, b.z), pan);
+  return {
+    position,
+    target: [
+      position[0] + Math.sin(yaw) * distance,
+      position[1] + MathUtils.lerp(a.y, b.y, pan),
+      position[2] + Math.cos(yaw) * distance,
+    ],
+    fov,
+  };
 }

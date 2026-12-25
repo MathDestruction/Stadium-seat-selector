@@ -109,7 +109,7 @@ export const useStadiumStore = create<StadiumStoreState>((set, get) => ({
       return {
         stage: 'explore',
         hoverTarget: null,
-        announcement: 'Roof switched to semi-transparent view. Click any section to zoom in.',
+        announcement: 'Choose a section to see available seats.',
       };
     });
   },

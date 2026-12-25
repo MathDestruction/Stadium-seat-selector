@@ -1,3 +1,4 @@
+import { PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   EXPLORE_POSE,
@@ -5,10 +6,14 @@ import {
   ZOOM_EXPLORE_THRESHOLD,
   ZOOM_LANDING_THRESHOLD,
   evalFlightArc,
+  evaluateFlight,
+  getLandingPose,
+  getExplorePose,
+  type CameraPose,
   getSeatedPovPose,
   getSectionFocusPose,
 } from '@/lib/camera-math';
-import { getStadiumDataset } from '@/lib/stadium-data';
+import { getStadiumDataset, stadiumRimHeight } from '@/lib/stadium-data';
 
 describe('camera-math', () => {
   it('positions landing pose to the NW so Table Mountain (+Z) sits behind the stadium', () => {
@@ -56,5 +61,87 @@ describe('camera-math', () => {
     expect(mid[1]).toBeGreaterThan(40);
     expect(mid[0]).toBeCloseTo(0, 3);
     expect(mid[2]).toBeCloseTo(0, 3);
+  });
+});
+
+function frameBounds(pose: CameraPose, aspect: number, points: number[][]) {
+  const camera = new PerspectiveCamera(pose.fov, aspect, 0.4, 7500);
+  camera.position.set(...pose.position);
+  camera.lookAt(...pose.target);
+  camera.updateMatrixWorld();
+  let left = Infinity;
+  let right = -Infinity;
+  let top = -Infinity;
+  let bottom = Infinity;
+  for (const p of points) {
+    const v = new Vector3().fromArray(p).project(camera);
+    left = Math.min(left, v.x);
+    right = Math.max(right, v.x);
+    top = Math.max(top, v.y);
+    bottom = Math.min(bottom, v.y);
+  }
+  return { width: (right - left) / 2, x: Math.max(right, -left), y: Math.max(top, -bottom) };
+}
+
+const sizes = [1440 / 900, 1280 / 720, 390 / 844, 320 / 700, 1, 2.1];
+const dataset = getStadiumDataset();
+const club = dataset.sections.find((s) => s.code === '201')!;
+const rim = Array.from({length: 144}, (_, i) => {
+  const a = i * Math.PI / 72;
+  const curve = (n: number) => Math.sign(n) * Math.pow(Math.abs(n), 2 / 2.32);
+  return [122.7 * curve(Math.cos(a)), stadiumRimHeight(a), 141.7 * curve(Math.sin(a))];
+});
+
+describe('framing the stadium', () => {
+  it('gives the shell and the focused club block most of the desktop width', () => {
+    const points = dataset.seatsBySection.get(club.id)!.map(s => s.pos);
+    for (const aspect of sizes.slice(0, 2)) {
+      for (const width of [
+        frameBounds(LANDING_POSE, aspect, rim).width,
+        frameBounds(getSectionFocusPose(club, aspect), aspect, points).width,
+      ]) {
+        expect(width).toBeGreaterThan(0.55);
+        expect(width).toBeLessThan(0.65);
+      }
+    }
+  });
+
+  it.each(sizes)('keeps the full roof and bowl on screen at aspect %s', aspect => {
+    const hero = frameBounds(getLandingPose(aspect), aspect, rim);
+    expect(hero.x).toBeLessThan(0.96);
+    expect(hero.y).toBeLessThan(0.75);
+    const explore = getExplorePose(aspect);
+    const bowl = frameBounds(explore, aspect, dataset.seats.map(s => s.pos));
+    expect(bowl.x).toBeLessThan(0.97);
+    expect(bowl.y).toBeLessThan(0.88);
+    expect(new Vector3(...explore.position).distanceTo(new Vector3(...explore.target))).toBeLessThan(ZOOM_LANDING_THRESHOLD);
+  });
+
+  it.each(sizes)('protects the outermost seats and labels for every block at aspect %s', aspect => {
+    for (const section of dataset.sections) {
+      const pose = getSectionFocusPose(section, aspect);
+      const seats = dataset.seatsBySection.get(section.id)!;
+      const points = seats.flatMap(({pos: [x,y,z]}) => [[x,y,z],[x,y+1.4,z]]);
+      const b = frameBounds(pose, aspect, points);
+      expect(b.x, section.code).toBeLessThan(0.94);
+      expect(b.y, section.code).toBeLessThan(0.68);
+    }
+  });
+
+  it('sweeps around at eye level instead of looking straight down on the way to the seat', () => {
+    const from = getSectionFocusPose(club);
+    const to = getSeatedPovPose(dataset.seatsBySection.get(club.id)![0]);
+    for (const [a, b] of [[from, to], [to, from]]) {
+      expect(evaluateFlight(a, b, 0, 4, true)).toEqual(a);
+      expect(evaluateFlight(a, b, 1, 4, true)).toEqual(b);
+      let previous: Vector3 | undefined;
+      for (let i = 0; i <= 60; i++) {
+        const pose = evaluateFlight(a, b, i / 60, 4, true);
+        const look = new Vector3(...pose.target).sub(new Vector3(...pose.position)).normalize();
+        expect(Math.abs(look.y)).toBeLessThan(0.6);
+        if (previous) expect(look.angleTo(previous)).toBeLessThan(0.18);
+        previous = look;
+      }
+    }
   });
 });
