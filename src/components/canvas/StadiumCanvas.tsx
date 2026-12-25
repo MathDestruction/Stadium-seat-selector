@@ -94,7 +94,21 @@ function InvalidateOnChange() {
   return null;
 }
 
-export const StadiumCanvas = memo(function StadiumCanvas() {
+// Mount inside the scene's Suspense boundary. Let the renderer submit its first
+// frame before dissolving the server-rendered poster, including in demand mode.
+function FirstPaint({ onReady }: { onReady: () => void }) {
+  const invalidate = useThree(state => state.invalidate);
+  useEffect(() => {
+    invalidate();
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(onReady);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [invalidate, onReady]);
+  return null;
+}
+
+export const StadiumCanvas = memo(function StadiumCanvas({ onReady }: { onReady: () => void }) {
   const reducedMotion = useReducedMotion();
   return (
     <div className="relative h-full w-full">
@@ -154,6 +168,7 @@ export const StadiumCanvas = memo(function StadiumCanvas() {
           <SeatingBowl />
           <AmbientCrowd />
           <CameraRig />
+          <FirstPaint onReady={onReady} />
           {reducedMotion && <InvalidateOnChange />}
         </Suspense>
       </Canvas>
