@@ -1,9 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { ThreeEvent } from '@react-three/fiber';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as THREE from 'three';
-import { findContiguousBlock } from '@/lib/seat-selection';
+import { buildTierSteps } from '@/lib/seat-surfaces';
+import { SelectionLayer } from './SelectionLayer';
+import type { SeatMeta } from '@/types/stadium';
 import { TIER_SPECS, filterSections, getStadiumDataset, hash01, type TierSpec } from '@/lib/stadium-data';
 import { useStadiumStore } from '@/stores/stadium-store';
 
@@ -30,10 +33,10 @@ const COLOR_TIER_2 = new THREE.Color('#4d7ea4');
 const COLOR_TIER_ALT = new THREE.Color('#2b587e');
 const COLOR_FILTERED_MATCH = new THREE.Color('#1a6f57');
 const COLOR_DIMMED = new THREE.Color('#b6c0c9');
-const COLOR_UNAVAILABLE = new THREE.Color('#97a3af');
+const COLOR_UNAVAILABLE = new THREE.Color('#a0aeb7');
 const COLOR_HOVER_GOLD = new THREE.Color('#f5c52c');
 const COLOR_SELECTED_GREEN = new THREE.Color('#16a34a');
-const COLOR_AVAILABLE_FOCUS = new THREE.Color('#2563eb');
+const COLOR_AVAILABLE_FOCUS = new THREE.Color('#1860b9');
 
 function appendTransformedBox(
   positions: number[],
@@ -85,81 +88,16 @@ function appendTransformedBox(
   }
 }
 
-function buildTierTerraceGeometry(spec: TierSpec): THREE.BufferGeometry {
-  const segs = 128;
-  const maxRows = spec.maxRows;
-  const rxIn = spec.baseRX - 1.2;
-  const rzIn = spec.baseRZ - 1.2;
-  const rxOut = spec.baseRX + maxRows * spec.tread + 2.2;
-  const rzOut = spec.baseRZ + maxRows * spec.tread + 2.2;
-  const yIn = spec.baseY - 0.55;
-  const yOut = spec.baseY + maxRows * spec.rise - 0.45;
-  const ySlabBot = spec.baseY - 1.9;
-
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const c = Math.cos(theta);
-    const s = Math.sin(theta);
-    const wave =
-      spec.minRows === spec.maxRows ? 1 : 0.72 + 0.28 * Math.pow(Math.abs(c), 1.5);
-    const curYOut = spec.baseY + maxRows * wave * spec.rise - 0.45;
-    positions.push(rxIn * c, yIn, rzIn * s);
-    positions.push(rxOut * c, curYOut, rzOut * s);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-  }
-
-  const fasciaStart = positions.length / 3;
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const c = Math.cos(theta);
-    const s = Math.sin(theta);
-    positions.push(rxIn * c, ySlabBot, rzIn * s);
-    positions.push(rxIn * c, yIn, rzIn * s);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a = fasciaStart + i * 2;
-    indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
-
-  const backStart = positions.length / 3;
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const c = Math.cos(theta);
-    const s = Math.sin(theta);
-    const wave =
-      spec.minRows === spec.maxRows ? 1 : 0.72 + 0.28 * Math.pow(Math.abs(c), 1.5);
-    const curYOut = spec.baseY + maxRows * wave * spec.rise - 0.45;
-    positions.push(rxOut * c, curYOut, rzOut * s);
-    positions.push(rxOut * c, yOut - 5.2, rzOut * s);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a = backStart + i * 2;
-    indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 /**
  * Contoured 2-part low-poly stadium chair facing +Z (oriented directly toward pitch center via lookAt):
- * - Seat pan at y=0.22
+ * - Seat pan and support at y=0.19
  * - Slightly reclined ergonomic backrest at z=-0.20 rising to y=0.70
  */
 function buildSeatGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
-  appendTransformedBox(positions, normals, indices, 0, 0.22, 0.04, 0.56, 0.14, 0.44, 0, 0);
+  appendTransformedBox(positions, normals, indices, 0, 0.19, 0.04, 0.56, 0.26, 0.44, 0, 0);
   appendTransformedBox(positions, normals, indices, 0, 0.46, -0.18, 0.54, 0.46, 0.11, -0.18, 0);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -190,7 +128,7 @@ function buildAisleStairsGeometry(): THREE.BufferGeometry {
       for (let r = 0; r < rows; r++) {
         const rx = spec.baseRX + r * spec.tread;
         const rz = spec.baseRZ + r * spec.tread;
-        const y = spec.baseY + r * spec.rise - 0.34;
+        const y = spec.baseY + r * spec.rise + 0.015;
         appendTransformedBox(
           positions,
           normals,
@@ -198,9 +136,9 @@ function buildAisleStairsGeometry(): THREE.BufferGeometry {
           rx * cos,
           y,
           rz * sin,
-          0.76,
-          0.14,
-          spec.tread * 0.96,
+          1.06,
+          0.055,
+          spec.tread * 0.97,
           0,
           yaw
         );
@@ -302,31 +240,88 @@ function buildClubSuiteWallGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+// Only the active block needs rolled seat edges and pedestal details.
+function buildCloseChair(folded: boolean) {
+  const back = new RoundedBoxGeometry(0.62, 0.52, 0.12, 1, 0.055);
+  back.rotateX(-0.16).translate(0, 0.55, -0.19);
+  const pan = new RoundedBoxGeometry(0.61, 0.12, 0.45, 1, 0.055);
+  if (folded) pan.rotateX(-1.38).translate(0, 0.49, -0.04);
+  else pan.translate(0, 0.315, 0.036);
+  const pedestal = new THREE.BoxGeometry(0.23, 0.32, 0.18);
+  pedestal.translate(0, 0.16, -0.08);
+  const base = pedestal.toNonIndexed();
+  const merged = mergeGeometries([back, pan, base]);
+  const colors = new Float32Array(merged.attributes.position.count * 3).fill(1);
+  colors.fill(0.19, colors.length - base.attributes.position.count * 3);
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  for (const part of [pan, back, base, pedestal]) part.dispose();
+  return merged;
+}
+
+function placeChairs(mesh: THREE.InstancedMesh, seats: SeatMeta[]) {
+  const chair = new THREE.Object3D();
+  seats.forEach((seat, i) => {
+    chair.position.set(...seat.pos);
+    chair.lookAt(0, seat.pos[1], 0);
+    chair.updateMatrix();
+    mesh.setMatrixAt(i, chair.matrix);
+  });
+  mesh.count = seats.length;
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+}
+
+function FocusChairs({ seats, available }: { seats: SeatMeta[]; available: boolean }) {
+  const chairs = useMemo(() => seats.filter(s => s.available === available), [seats, available]);
+  const mesh = useRef<THREE.InstancedMesh>(null);
+  const geometry = useMemo(() => buildCloseChair(!available), [available]);
+  const selected = useStadiumStore(s => s.selectedSeatIds);
+  const hover = useStadiumStore(s => s.hoverTarget?.previewSeatIds);
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useLayoutEffect(() => {
+    if (mesh.current) placeChairs(mesh.current, chairs);
+  }, [chairs]);
+  useLayoutEffect(() => {
+    const bank = mesh.current;
+    if (!bank) return;
+    chairs.forEach((seat, i) => {
+      const color = selected.includes(seat.id) ? COLOR_SELECTED_GREEN :
+        hover?.includes(seat.id) ? COLOR_HOVER_GOLD :
+        available ? COLOR_AVAILABLE_FOCUS : COLOR_UNAVAILABLE;
+      bank.setColorAt(i, color);
+    });
+    if (bank.instanceColor) bank.instanceColor.needsUpdate = true;
+  }, [available, chairs, hover, selected]);
+
+  return (
+    <instancedMesh ref={mesh} args={[geometry, undefined, chairs.length]} raycast={noopRaycast}>
+      <meshStandardMaterial vertexColors roughness={0.55} metalness={0.04} />
+    </instancedMesh>
+  );
+}
+
 export function SeatingBowl() {
   const dataset = useMemo(() => getStadiumDataset(), []);
   const seatsMeshRef = useRef<THREE.InstancedMesh>(null);
-  const beaconsRef = useRef<THREE.InstancedMesh>(null);
-  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const stage = useStadiumStore((s) => s.stage);
   const focusedSectionId = useStadiumStore((s) => s.focusedSectionId);
   const selectedSeatIds = useStadiumStore((s) => s.selectedSeatIds);
-  const hoverTarget = useStadiumStore((s) => s.hoverTarget);
+  const hoverId = useStadiumStore((s) => s.hoverTarget?.kind === 'section' ? s.hoverTarget.sectionId : null);
   const filters = useStadiumStore((s) => s.filters);
   const partySize = useStadiumStore((s) => s.partySize);
-  const keepTogether = useStadiumStore((s) => s.keepTogether);
+  const focus = stage === 'section' && focusedSectionId ? dataset.sectionMap.get(focusedSectionId) : undefined;
+  const focusSeats = focus && dataset.seatsBySection.get(focus.id);
+  const distantSeats = useMemo(() => focus
+    ? dataset.seats.filter(seat => seat.sectionId !== focus.id)
+    : dataset.seats, [dataset, focus]);
 
-  const terraceGeos = useMemo(() => TIER_SPECS.map((spec) => buildTierTerraceGeometry(spec)), []);
+  const terraceGeos = useMemo(() => TIER_SPECS.map(buildTierSteps), []);
   const seatGeo = useMemo(() => buildSeatGeometry(), []);
   const aisleStairsGeo = useMemo(() => buildAisleStairsGeometry(), []);
   const vomitories = useMemo(() => buildVomitoryPortalsGeometry(), []);
   const suiteWallGeo = useMemo(() => buildClubSuiteWallGeometry(), []);
-  const beaconGeo = useMemo(() => {
-    const g = new THREE.ConeGeometry(0.24, 0.58, 6);
-    g.rotateX(Math.PI);
-    return g;
-  }, []);
-
   const balustradeGeo = useMemo(() => {
     const pts: THREE.Vector3[] = [];
     const tier1 = TIER_SPECS[1];
@@ -358,38 +353,18 @@ export function SeatingBowl() {
     filters.minPrice > 250 ||
     filters.maxPrice < 3500;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (seatsMeshRef.current) placeChairs(seatsMeshRef.current, distantSeats);
+  }, [distantSeats]);
+
+  useLayoutEffect(() => {
     const mesh = seatsMeshRef.current;
     if (!mesh) return;
-    const dummy = new THREE.Object3D();
-    const pitchLook = new THREE.Vector3(0, 0, 0);
-
-    for (let i = 0; i < dataset.seats.length; i++) {
-      const seat = dataset.seats[i];
-      dummy.position.set(seat.pos[0], seat.pos[1], seat.pos[2]);
-      pitchLook.set(0, seat.pos[1], 0);
-      dummy.lookAt(pitchLook);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, [dataset.seats]);
-
-  useEffect(() => {
-    const mesh = seatsMeshRef.current;
-    if (!mesh) return;
-
     const selectedSet = new Set(selectedSeatIds);
-    const previewSet = new Set(hoverTarget?.previewSeatIds ?? []);
-    const hoveredSectionId = hoverTarget?.kind === 'section' ? hoverTarget.sectionId : null;
-    const hoveredSeatId = hoverTarget?.kind === 'seat' ? hoverTarget.seatId : null;
-
     const tempColor = new THREE.Color();
 
-    for (let i = 0; i < dataset.seats.length; i++) {
-      const seat = dataset.seats[i];
+    for (let i = 0; i < distantSeats.length; i++) {
+      const seat = distantSeats[i];
 
       if (stage === 'landing' || stage === 'seated') {
         if (selectedSet.has(seat.id)) {
@@ -401,7 +376,7 @@ export function SeatingBowl() {
           tempColor.copy(MOSAIC_PALETTE[idx]);
         }
       } else if (stage === 'explore') {
-        if (hoveredSectionId === seat.sectionId) {
+        if (hoverId === seat.sectionId) {
           tempColor.copy(COLOR_HOVER_GOLD);
         } else if (!filteredIds.has(seat.sectionId)) {
           tempColor.copy(COLOR_DIMMED);
@@ -415,52 +390,12 @@ export function SeatingBowl() {
           tempColor.copy(COLOR_TIER_2);
         }
       } else {
-        if (seat.sectionId !== focusedSectionId) {
-          tempColor.copy(selectedSet.has(seat.id) ? COLOR_SELECTED_GREEN : COLOR_DIMMED);
-        } else if (selectedSet.has(seat.id)) {
-          tempColor.copy(COLOR_SELECTED_GREEN);
-        } else if (seat.id === hoveredSeatId || previewSet.has(seat.id)) {
-          tempColor.copy(COLOR_HOVER_GOLD);
-        } else if (seat.available) {
-          tempColor.copy(COLOR_AVAILABLE_FOCUS);
-        } else {
-          tempColor.copy(COLOR_UNAVAILABLE);
-        }
+        tempColor.copy(COLOR_DIMMED);
       }
-
       mesh.setColorAt(i, tempColor);
     }
-
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [
-    dataset.seats,
-    filteredIds,
-    focusedSectionId,
-    hasActiveFilter,
-    hoverTarget,
-    selectedSeatIds,
-    stage,
-  ]);
-
-  useEffect(() => {
-    const beacons = beaconsRef.current;
-    if (!beacons) return;
-    const dummy = new THREE.Object3D();
-    const visible = stage === 'section' ? selectedSeatIds.slice(0, 6) : [];
-    beacons.count = visible.length;
-
-    visible.forEach((seatId, idx) => {
-      const seat = dataset.seatMap.get(seatId);
-      if (!seat) return;
-      dummy.position.set(seat.pos[0], seat.pos[1] + 1.24, seat.pos[2]);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      beacons.setMatrixAt(idx, dummy.matrix);
-    });
-    beacons.instanceMatrix.needsUpdate = true;
-    beacons.computeBoundingSphere();
-  }, [dataset.seatMap, selectedSeatIds, stage]);
+  }, [distantSeats, filteredIds, hasActiveFilter, hoverId, selectedSeatIds, stage]);
 
   useEffect(() => {
     return () => {
@@ -470,14 +405,12 @@ export function SeatingBowl() {
       vomitories.frame.dispose();
       vomitories.throat.dispose();
       suiteWallGeo.dispose();
-      beaconGeo.dispose();
       balustradeGeo.dispose();
       fasciaRibbonGeo.dispose();
     };
   }, [
     aisleStairsGeo,
     balustradeGeo,
-    beaconGeo,
     fasciaRibbonGeo,
     seatGeo,
     suiteWallGeo,
@@ -485,98 +418,14 @@ export function SeatingBowl() {
     vomitories,
   ]);
 
-  const handlePointerDown = useCallback((e: ThreeEvent<PointerEvent>) => {
-    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
-  }, []);
-
-  const handlePointerMove = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      if (e.instanceId === undefined) return;
-      const seat = dataset.seats[e.instanceId];
-      if (!seat) return;
-
-      const state = useStadiumStore.getState();
-      if (state.stage === 'explore') {
-        e.stopPropagation();
-        document.body.style.cursor = 'pointer';
-        state.setHoverTarget({
-          kind: 'section',
-          sectionId: seat.sectionId,
-          screenX: e.clientX,
-          screenY: e.clientY,
-        });
-      } else if (state.stage === 'section') {
-        if (seat.sectionId !== state.focusedSectionId) {
-          document.body.style.cursor = 'default';
-          state.setHoverTarget(null);
-          return;
-        }
-        e.stopPropagation();
-        document.body.style.cursor = seat.available ? 'pointer' : 'not-allowed';
-
-        let previewSeatIds: number[] | undefined;
-        if (
-          seat.available &&
-          keepTogether &&
-          partySize > 1 &&
-          state.selectedSeatIds.length === 0
-        ) {
-          const secSeats = dataset.seatsBySection.get(seat.sectionId) ?? [];
-          previewSeatIds = findContiguousBlock(secSeats, seat.id, partySize) ?? [seat.id];
-        } else if (seat.available) {
-          previewSeatIds = [seat.id];
-        }
-
-        state.setHoverTarget({
-          kind: 'seat',
-          sectionId: seat.sectionId,
-          seatId: seat.id,
-          previewSeatIds,
-          screenX: e.clientX,
-          screenY: e.clientY,
-        });
-      }
-    },
-    [dataset.seats, dataset.seatsBySection, keepTogether, partySize]
-  );
-
-  const handlePointerOut = useCallback(() => {
-    document.body.style.cursor = 'default';
-    useStadiumStore.getState().setHoverTarget(null);
-  }, []);
-
-  const handleClick = useCallback(
-    (e: ThreeEvent<MouseEvent>) => {
-      if (e.instanceId === undefined) return;
-      if (pointerDownPosRef.current) {
-        const dx = e.clientX - pointerDownPosRef.current.x;
-        const dy = e.clientY - pointerDownPosRef.current.y;
-        if (Math.hypot(dx, dy) > 6) return;
-      }
-
-      const seat = dataset.seats[e.instanceId];
-      if (!seat) return;
-      const state = useStadiumStore.getState();
-
-      if (state.stage === 'explore') {
-        e.stopPropagation();
-        state.focusSection(seat.sectionId);
-      } else if (state.stage === 'section') {
-        if (seat.sectionId !== state.focusedSectionId) return;
-        e.stopPropagation();
-        state.clickSeat(seat.id);
-      }
-    },
-    [dataset.seats]
-  );
-
   return (
     <group name="SeatingBowl">
       {/* Stepped concrete bowl terraces (3 merged draw calls) */}
       {terraceGeos.map((geo, idx) => (
         <mesh key={idx} geometry={geo} receiveShadow castShadow raycast={noopRaycast}>
           <meshStandardMaterial
-            color={idx === 1 ? '#4e5b68' : '#b8bfc7'}
+            vertexColors
+            color={idx === 1 ? '#82949b' : '#c7cdd2'}
             roughness={0.9}
             metalness={0.04}
             side={THREE.DoubleSide}
@@ -617,23 +466,22 @@ export function SeatingBowl() {
         <meshStandardMaterial color="#0b4f3a" roughness={0.55} metalness={0.18} />
       </mesh>
 
-      {/* All contoured pickable stadium chairs rendered in 1 single InstancedMesh draw call */}
       <instancedMesh
         ref={seatsMeshRef}
         args={[seatGeo, undefined, dataset.seats.length]}
         receiveShadow
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerOut={handlePointerOut}
-        onClick={handleClick}
+        raycast={noopRaycast}
       >
         <meshStandardMaterial roughness={0.58} metalness={0.08} />
       </instancedMesh>
 
-      {/* Selected seat compact emerald pin markers in Stage 2 (max 6 instances, 1 draw call) */}
-      <instancedMesh ref={beaconsRef} args={[beaconGeo, undefined, 6]} raycast={noopRaycast}>
-        <meshBasicMaterial color="#22c55e" />
-      </instancedMesh>
+      {focusSeats && (
+        <>
+          <FocusChairs seats={focusSeats} available />
+          <FocusChairs seats={focusSeats} available={false} />
+        </>
+      )}
+      {(stage === 'explore' || focus) && <SelectionLayer key={stage} section={focus} />}
     </group>
   );
 }
