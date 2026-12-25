@@ -1,242 +1,180 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { buildSpectatorGeometry, getSpectatorLayout, MAX_DETAIL } from '@/lib/spectators';
 import { getStadiumDataset, hash01 } from '@/lib/stadium-data';
+import { useReducedMotion } from '@/lib/use-reduced-motion';
 import { useStadiumStore } from '@/stores/stadium-store';
-
-const noopRaycast = () => null;
+import type { SeatMeta } from '@/types/stadium';
 
 const VERTEX_SHADER = /* glsl */ `
-  attribute float aSectionId;
-  attribute float aPhase;
-
+  attribute float aPart;
+  attribute vec4 aLook;
   uniform float uTime;
-  uniform float uFocusedSectionId;
-  uniform float uSectionFade;
-  uniform float uSeatedMode;
-
+  uniform float uSeated;
+  uniform float uMuted;
   varying vec3 vColor;
-  varying vec3 vNormalWorld;
-  varying float vVisible;
-  varying float vFogDepth;
-  varying float vLocalY;
-  varying float vPhase;
 
   void main() {
+    // Cull whole figures by head position as the camera flies between seats.
+    vec3 head = instanceMatrix[3].xyz + vec3(0., 1., 0.);
+    if (uSeated > 0.5 && distance(head, cameraPosition) < 1.6) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
+    vec3 pos = position;
+    float phase = aLook.x;
+    float style = aLook.z;
+    bool cap = style > 0.71;
+    bool scarf = phase > 4.6;
     #ifdef USE_INSTANCING_COLOR
-      vColor = instanceColor;
+      vec3 shirt = instanceColor;
     #else
-      vColor = vec3(0.08, 0.35, 0.24);
+      vec3 shirt = vec3(0.02, 0.12, 0.07);
     #endif
+    vec3 skin = mix(vec3(.119, .05, .024), vec3(.788, .45, .276), aLook.y);
+    vec3 hair = mix(vec3(.011, .009, .008), vec3(.12, .07, .046), style);
+    vec3 trim = phase > 5.8 ? vec3(.88, .91, .84) : vec3(.94, .53, .05);
+    vec3 hat = style > .914 ? trim : shirt;
+    vec3 base = shirt;
 
-    vec3 localPos = position;
-    vLocalY = localPos.y;
-    vPhase = aPhase;
+    if (aPart == 1.) {
+      float hairline = pos.z > 0.08 ? 1.0 : .883 + style * .07;
+      base = pos.y > hairline ? hair : skin;
+      if (cap && pos.y > 1.) base = hat;
+      if (style < .22 && pos.z < .08) {
+        pos.y -= .102;
+        pos.z -= .046;
+      }
+      pos.x += aLook.w * .3;
+    } else if (aPart == 2.) {
+      if (pos.y < .51) base = skin;
+      // Some lean on their knees, others lift an arm or bring hands together.
+      if (phase < 1.0 && (pos.x > 0. || phase < .34)) {
+        float angle = 1.38 + .22 * sin(2.3 * uTime + phase * 7.);
+        vec2 pivot = vec2(.733, .067);
+        pos.yz = pivot + mat2(cos(angle), -sin(angle), sin(angle), cos(angle)) * (pos.yz - pivot);
+        pos.x *= .88;
+      }
+    } else if (aPart == 3.) {
+      base = vec3(.046, .071, .099);
+    } else if (aPart == 4.) {
+      if (!cap) pos = vec3(0., 1., .08);
+      pos.x += aLook.w * .3;
+      base = hat;
+    } else if (aPart == 5.) {
+      if (!scarf) pos = vec3(0., .77, .06);
+      base = pos.y < .785 ? shirt : trim;
+    } else if (scarf && pos.y > .8) {
+      base = trim;
+    }
 
-    // Subtle idle crowd sway/cheering motion in GPU vertex shader
-    float sway = sin(uTime * 2.1 + aPhase) * 0.048;
-    float cheer = max(0.0, sin(uTime * 0.72 + aPhase * 3.1)) * 0.075;
-    localPos.x += sway;
-    localPos.y += cheer * step(0.45, localPos.y);
+    float aboveSeat = max(pos.y - .32, 0.);
+    pos.x += aboveSeat * .035 * sin(uTime * 1.73 + phase);
+    pos.z += aboveSeat * (aLook.w + .048 + .021 * cos(uTime * 1.41 + phase));
+    pos.y += aboveSeat * .038 * max(0., sin(uTime * 1.13 + phase * 4.));
 
-    vec4 worldPos = modelMatrix * instanceMatrix * vec4(localPos, 1.0);
-    vec4 mvPos = viewMatrix * worldPos;
-    vFogDepth = -mvPos.z;
-
-    vNormalWorld = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
-
-    // Hide spectators inside the focused section during Stage 2 for 100% unobstructed seat picking
-    float hideFocused = uSectionFade * step(abs(aSectionId - uFocusedSectionId), 0.5);
-    // Hide spectators within 2.5m of the Seated POV camera lens so heads never clip view
-    float distCam = distance(worldPos.xyz, cameraPosition);
-    float hideNearCam = uSeatedMode * (1.0 - smoothstep(1.6, 2.5, distCam));
-
-    vVisible = 1.0 - max(hideFocused, hideNearCam);
-
-    gl_Position = projectionMatrix * mvPos;
+    vec3 n = normalize(mat3(instanceMatrix) * normal);
+    float light = .65 + .13 * n.y + .52 * max(0., dot(n, vec3(-.535, .689, -.49)));
+    vec3 lit = base * light * smoothstep(-.42, .72, pos.y);
+    vColor = mix(lit, vec3(.266, .329, .356), .86 * uMuted);
+    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(pos, 1.);
   }
 `;
 
 const FRAGMENT_SHADER = /* glsl */ `
-  uniform vec3 uSunDir;
-  uniform vec3 uFogColor;
-  uniform float uFogNear;
-  uniform float uFogFar;
-
   varying vec3 vColor;
-  varying vec3 vNormalWorld;
-  varying float vVisible;
-  varying float vFogDepth;
-  varying float vLocalY;
-  varying float vPhase;
-
   void main() {
-    if (vVisible < 0.5) discard;
-
-    // Natural skin/hair/cap tones above shoulders (y > 0.84) vs supporter jersey below
-    float isHead = smoothstep(0.82, 0.87, vLocalY);
-    float h = fract(sin(vPhase * 43.17) * 197.3);
-    vec3 skin = mix(vec3(0.42, 0.25, 0.16), vec3(0.84, 0.68, 0.55), h);
-    // Occasional green/gold/white cap on head crown
-    float hasCap = step(0.76, fract(sin(vPhase * 17.9) * 313.1)) * smoothstep(1.04, 1.09, vLocalY);
-    vec3 headColor = mix(skin, vColor, hasCap);
-    vec3 baseColor = mix(vColor, headColor, isHead);
-
-    float ndl = max(dot(normalize(vNormalWorld), normalize(uSunDir)), 0.0);
-    float hemi = 0.5 + 0.5 * normalize(vNormalWorld).y;
-    vec3 lit = baseColor * (0.46 + 0.22 * hemi + 0.48 * ndl);
-
-    float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
-    vec3 finalColor = mix(lit, uFogColor, fogFactor);
-
-    gl_FragColor = vec4(finalColor, 1.0);
+    gl_FragColor = vec4(vColor, 1.);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
-/**
- * Merges a broad low-poly shoulders/torso box with a distinct head sphere into 1 single BufferGeometry
- * so all ~15,000 spectators remain 1 draw call while reading clearly as people instead of pills.
- */
-function buildSpectatorGeometry(): THREE.BufferGeometry {
-  const torso = new THREE.BoxGeometry(0.46, 0.56, 0.26);
-  torso.translate(0, 0.54, 0);
-  const head = new THREE.SphereGeometry(0.145, 6, 5);
-  head.translate(0, 0.99, 0.02);
+const SHIRTS = [
+  '#0b543c', '#0e7352', '#145640', '#095a46', '#277856',
+  '#1f3435', '#e1a930', '#b58135', '#cfd8d0', '#252b32',
+].map((color) => new THREE.Color(color));
 
-  const tNonIdx = torso.toNonIndexed();
-  const hNonIdx = head.toNonIndexed();
-  const tPos = tNonIdx.attributes.position.array as Float32Array;
-  const hPos = hNonIdx.attributes.position.array as Float32Array;
-  const tNorm = tNonIdx.attributes.normal.array as Float32Array;
-  const hNorm = hNonIdx.attributes.normal.array as Float32Array;
+function createBatch(material: THREE.ShaderMaterial, detailed: boolean) {
+  const capacity = detailed ? MAX_DETAIL : getStadiumDataset().seats.length;
+  const geometry = buildSpectatorGeometry(detailed);
+  const looks = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+  geometry.setAttribute('aLook', looks);
+  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+  mesh.frustumCulled = false;
+  mesh.raycast = () => {};
+  const body = new THREE.Object3D();
 
-  const positions = new Float32Array(tPos.length + hPos.length);
-  positions.set(tPos, 0);
-  positions.set(hPos, tPos.length);
+  function place(seats: SeatMeta[]) {
+    mesh.visible = seats.length > 0;
+    mesh.count = seats.length;
+    if (!mesh.visible) return;
 
-  const normals = new Float32Array(tNorm.length + hNorm.length);
-  normals.set(tNorm, 0);
-  normals.set(hNorm, tNorm.length);
+    for (let i = 0; i < seats.length; i++) {
+      const seat = seats[i];
+      const { id, sectionId, row, seatNumber, stand, pos } = seat;
+      const turn = (hash01(id * 13.9) - 0.5) * 0.48;
+      body.position.set(...pos);
+      body.rotation.set(0, Math.atan2(-pos[0], -pos[2]) + turn, 0);
+      body.scale.set(0.91 + hash01(id * 23.3) * 0.21, 0.88 + hash01(id * 11.7) * 0.22, 1);
+      body.updateMatrix();
+      mesh.setMatrixAt(i, body.matrix);
 
-  torso.dispose();
-  head.dispose();
-  tNonIdx.dispose();
-  hNonIdx.dispose();
+      // Small groups share a colour, with a larger away following in the north.
+      const group = hash01(sectionId * 149 + row * 17 + Math.floor(seatNumber / 4));
+      const pick = hash01(id * 59.1);
+      const shade = stand === 'North End' && group < 0.42 ? 0.98 : pick < 0.27 ? group : hash01(id * 7.87);
+      mesh.setColorAt(i, SHIRTS[Math.floor(shade * SHIRTS.length)]);
+      looks.setXYZW(i, hash01(id * 37.3) * Math.PI * 2, hash01(id * 6.43), hash01(id * 31.2), turn * 0.42);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    looks.needsUpdate = true;
+  }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  return geo;
+  return { mesh, place };
 }
 
 export function AmbientCrowd() {
-  const dataset = useMemo(() => getStadiumDataset(), []);
-  const meshRef = useRef<THREE.InstancedMesh>(null);
-  const timeRef = useRef(0);
+  const stage = useStadiumStore((state) => state.stage);
+  const focused = useStadiumStore((state) => state.focusedSectionId);
+  const eye = useStadiumStore((state) => state.stage === 'seated' ? state.activePovSeatId : null);
+  const reducedMotion = useReducedMotion();
+  const material = useMemo(() => new THREE.ShaderMaterial({
+    vertexShader: VERTEX_SHADER,
+    fragmentShader: FRAGMENT_SHADER,
+    uniforms: { uTime: { value: 0 }, uSeated: { value: 0 }, uMuted: { value: 0 } },
+  }), []);
+  const far = useMemo(() => createBatch(material, false), [material]);
+  const near = useMemo(() => createBatch(material, true), [material]);
 
-  const crowdSeats = useMemo(() => dataset.seats.filter((s) => !s.available), [dataset.seats]);
+  useLayoutEffect(() => {
+    const layout = getSpectatorLayout(stage, focused, eye);
+    far.place(layout.far);
+    near.place(layout.near);
+    material.uniforms.uSeated.value = stage === 'seated' ? 1 : 0;
+    material.uniforms.uMuted.value = stage === 'section' ? 1 : 0;
+  }, [stage, focused, eye, far, near, material]);
 
-  const geometry = useMemo(() => {
-    const geo = buildSpectatorGeometry();
-    const sectionIds = new Float32Array(crowdSeats.length);
-    const phases = new Float32Array(crowdSeats.length);
-
-    for (let i = 0; i < crowdSeats.length; i++) {
-      sectionIds[i] = crowdSeats[i].sectionId;
-      phases[i] = hash01(crowdSeats[i].id * 37.3) * Math.PI * 2;
+  useEffect(() => () => {
+    for (const { mesh } of [far, near]) {
+      mesh.geometry.dispose();
+      mesh.dispose();
     }
+    material.dispose();
+  }, [far, near, material]);
 
-    geo.setAttribute('aSectionId', new THREE.InstancedBufferAttribute(sectionIds, 1));
-    geo.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phases, 1));
-    return geo;
-  }, [crowdSeats]);
-
-  const material = useMemo(() => {
-    return new THREE.ShaderMaterial({
-      vertexShader: VERTEX_SHADER,
-      fragmentShader: FRAGMENT_SHADER,
-      uniforms: {
-        uTime: { value: 0 },
-        uFocusedSectionId: { value: -1 },
-        uSectionFade: { value: 0 },
-        uSeatedMode: { value: 0 },
-        uSunDir: { value: new THREE.Vector3(-0.48, 0.72, -0.5) },
-        uFogColor: { value: new THREE.Color('#d8eaf8') },
-        uFogNear: { value: 1400 },
-        uFogFar: { value: 5600 },
-      },
-    });
-  }, []);
-
-  useEffect(() => {
-    const mesh = meshRef.current;
-    if (!mesh) return;
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    const pitchLook = new THREE.Vector3(0, 0, 0);
-
-    const palette = [
-      '#0b5d40',
-      '#0b5d40',
-      '#14704c',
-      '#14704c',
-      '#0f6b47',
-      '#d8b044',
-      '#e7ece8',
-      '#1f242b',
-    ];
-
-    for (let i = 0; i < crowdSeats.length; i++) {
-      const seat = crowdSeats[i];
-      dummy.position.set(seat.pos[0], seat.pos[1], seat.pos[2]);
-      pitchLook.set(0, seat.pos[1], 0);
-      dummy.lookAt(pitchLook);
-      const scaleY = 0.88 + hash01(seat.id * 11.7) * 0.22;
-      const scaleX = 0.92 + hash01(seat.id * 23.3) * 0.16;
-      dummy.scale.set(scaleX, scaleY, 1);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-
-      const h = hash01(seat.id * 59.1);
-      if (seat.stand === 'North End' && h > 0.6) {
-        color.set('#1f242b');
-      } else {
-        color.set(palette[Math.floor(h * palette.length)]);
-      }
-      mesh.setColorAt(i, color);
-    }
-
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-  }, [crowdSeats]);
-
-  useEffect(() => {
-    return () => {
-      geometry.dispose();
-      material.dispose();
-    };
-  }, [geometry, material]);
-
-  useFrame((_, rawDelta) => {
-    const delta = Math.min(rawDelta, 0.1);
-    timeRef.current += delta;
-    const { stage, focusedSectionId } = useStadiumStore.getState();
-
-    material.uniforms.uTime.value = timeRef.current;
-    material.uniforms.uFocusedSectionId.value = focusedSectionId ?? -1;
-    material.uniforms.uSectionFade.value = stage === 'section' ? 1.0 : 0.0;
-    material.uniforms.uSeatedMode.value = stage === 'seated' ? 1.0 : 0.0;
+  useFrame((_, delta) => {
+    if (!reducedMotion && stage === 'seated') material.uniforms.uTime.value += Math.min(delta, 0.1);
   });
 
   return (
-    <instancedMesh
-      ref={meshRef}
-      args={[geometry, material, crowdSeats.length]}
-      raycast={noopRaycast}
-      frustumCulled={false}
-    />
+    <group name="AmbientCrowd">
+      <primitive object={far.mesh} />
+      <primitive object={near.mesh} />
+    </group>
   );
 }

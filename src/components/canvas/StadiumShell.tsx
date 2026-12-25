@@ -9,7 +9,10 @@ import {
   createPodiumPlazaTexture,
   createRoofOuterTexture,
 } from '@/lib/procedural-textures';
-import { stadiumRimHeight } from '@/lib/stadium-data';
+import { hash01, stadiumRimHeight } from '@/lib/stadium-data';
+import type { CameraStage } from '@/types/stadium';
+import { useReducedMotion } from '@/lib/use-reduced-motion';
+import { buildPlazaGeometry, createGateSignsTexture, PODIUM_Y } from '@/lib/stadium-plaza';
 import { transientScene, useStadiumStore } from '@/stores/stadium-store';
 
 export interface StadiumShellProps {
@@ -18,7 +21,8 @@ export interface StadiumShellProps {
 }
 
 const SEGMENTS = 144;
-const PODIUM_Y = 6.5;
+const VEIL_BASE = PODIUM_Y + 5.6;
+
 // GMP Architekten vessel proportions (~265m × 290m crown flaring smoothly from podium base)
 const BASE_RX = 104.0;
 const BASE_RZ = 123.0;
@@ -101,14 +105,8 @@ function appendBox(
   }
 }
 
-function buildFlaredFacadeGeometry(
-  baseRX: number,
-  baseRZ: number,
-  baseY: number,
-  heightScale = 1,
-  inset = 0,
-  verticalSegs = 16
-): THREE.BufferGeometry {
+function buildFlaredFacadeGeometry(): THREE.BufferGeometry {
+  const verticalSegs = 28;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -119,11 +117,13 @@ function buildFlaredFacadeGeometry(
     for (let iu = 0; iu <= SEGMENTS; iu++) {
       const u = iu / SEGMENTS;
       const theta = u * Math.PI * 2;
-      const rimH = stadiumRimHeight(theta) * heightScale;
-      const y = baseY + (rimH - baseY) * v;
-      const [x, z] = superellipseXZ(theta, baseRX + f - inset, baseRZ + f - inset, FACADE_EXP);
+      const rimH = stadiumRimHeight(theta);
+      const y = VEIL_BASE + (rimH - VEIL_BASE) * v;
+      // A slight billow between anchors catches sunlight without hard vertical mullions.
+      const billow = 0.14 * Math.sin(Math.PI * v) * Math.sin(36 * theta) ** 2;
+      const [x, z] = superellipseXZ(theta, BASE_RX + f + billow, BASE_RZ + f + billow, FACADE_EXP);
       positions.push(x, y, z);
-      uvs.push(u, 1 - v);
+      uvs.push(u, v);
     }
   }
 
@@ -141,51 +141,6 @@ function buildFlaredFacadeGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds 72 slender exterior curved vertical mullions hugging the outward-flaring superellipse PTFE veil.
- */
-function buildCurvedRibsGeometry(ribCount = 72): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const indices: number[] = [];
-  const vSegs = 12;
-  const halfW = 0.28;
-  const depth = 0.42;
-
-  for (let r = 0; r < ribCount; r++) {
-    const theta = (r / ribCount) * Math.PI * 2;
-    const rimH = stadiumRimHeight(theta);
-    const [x0, z0] = superellipseXZ(theta, 1, 1, FACADE_EXP);
-    const [x1, z1] = superellipseXZ(theta + 0.01, 1, 1, FACADE_EXP);
-    const txLen = Math.hypot(x1 - x0, z1 - z0) || 1;
-    const tx = (x1 - x0) / txLen;
-    const tz = (z1 - z0) / txLen;
-
-    const startIdx = positions.length / 3;
-    for (let iv = 0; iv <= vSegs; iv++) {
-      const v = iv / vSegs;
-      const f = vesselFlare(v);
-      const [cx, cz] = superellipseXZ(theta, BASE_RX + f + depth, BASE_RZ + f + depth, FACADE_EXP);
-      const y = PODIUM_Y + (rimH - PODIUM_Y) * v;
-      positions.push(cx - tx * halfW, y, cz - tz * halfW);
-      positions.push(cx + tx * halfW, y, cz + tz * halfW);
-    }
-
-    for (let iv = 0; iv < vSegs; iv++) {
-      const a = startIdx + iv * 2;
-      const b = a + 1;
-      const c = a + 2;
-      const d = a + 3;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -247,32 +202,61 @@ function buildInnerRakerColumnsGeometry(count = 72): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Recessed dark glazed concourse turnstile gallery wrapping the base of the vessel at podium level.
- */
-function buildConcourseGlazingGeometry(): THREE.BufferGeometry {
+/** Sweep a vertical section around a plan. Discrete glass panels catch slightly different light. */
+function buildGalleryProfile(
+  rows: [offset: number, height: number, tint: string][],
+  podium = false
+) {
   const positions: number[] = [];
+  const colours: number[] = [];
   const indices: number[] = [];
-  const segs = 128;
-  const yBot = PODIUM_Y;
-  const yTop = PODIUM_Y + 5.6;
-
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const [x, z] = superellipseXZ(theta, BASE_RX - 1.1, BASE_RZ - 1.1, FACADE_EXP);
-    positions.push(x, yBot, z);
-    positions.push(x, yTop, z);
+  const segments = podium ? SEGMENTS : SEGMENTS * 2;
+  const swatches = rows.map(([, , tint]) => new THREE.Color(tint));
+  for (let panel = 0; panel < segments; panel++) {
+    const start = positions.length / 3;
+    const brightness = podium ? 1 : 0.81 + 0.36 * hash01(panel);
+    rows.forEach(([offset, height], row) => {
+      const colour = swatches[row];
+      for (const side of [0, 1]) {
+        const theta = (panel + side) * Math.PI * 2 / segments;
+        const [x, z] = podium
+          ? chamferRectPoint(theta, 154 + offset, 174 + offset, 46)
+          : superellipseXZ(theta, BASE_RX + offset, BASE_RZ + offset, FACADE_EXP);
+        positions.push(x, height, z);
+        colours.push(colour.r * brightness, colour.g * brightness, colour.b * brightness);
+      }
+      if (row) {
+        const a = start + (row - 1) * 2;
+        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    });
   }
-  for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+function buildGalleryColumns() {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const theta = i * Math.PI * 2 / SEGMENTS;
+    const [x, z] = superellipseXZ(theta, BASE_RX, BASE_RZ, FACADE_EXP);
+    if (Math.abs(x) < 17 || Math.abs(z) < 17) continue; // open bays at the four entrances
+    const width = i % 2 === 0 ? 0.84 : 0.22;
+    const depth = i % 2 === 0 ? 1.32 : 0.36;
+    appendBox(positions, normals, indices, x, (PODIUM_Y + VEIL_BASE) / 2, z,
+      width, VEIL_BASE - PODIUM_Y, depth, Math.atan2(x, z));
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setIndex(indices);
+  return geometry;
 }
 
 function buildSaddleSuperRingGeometry(
@@ -361,7 +345,7 @@ function buildRoofPurlinsGeometry(): THREE.BufferGeometry {
     const rz = outerRZ + (MID_RZ - outerRZ) * frac;
     const exp = FACADE_EXP + (MID_EXP - FACADE_EXP) * frac;
     const drop = 0.4 + 2.1 * frac + Math.sin(frac * Math.PI) * 0.65;
-    const halfH = 0.32;
+    const halfH = 0.19;
     const start = positions.length / 3;
     const segs = 120;
 
@@ -399,9 +383,9 @@ function buildChamferedPodiumDeck(): THREE.BufferGeometry {
     const [ox, oz] = chamferRectPoint(theta, 154, 174, 46);
     const [ix, iz] = superellipseXZ(theta, BASE_RX - 2.0, BASE_RZ - 2.0, FACADE_EXP);
     positions.push(ox, PODIUM_Y, oz);
-    uvs.push((ox + 160) / 320, (oz + 180) / 360);
+    uvs.push((ox + 160) / 320, (180 - oz) / 360);
     positions.push(ix, PODIUM_Y, iz);
-    uvs.push((ix + 160) / 320, (iz + 180) / 360);
+    uvs.push((ix + 160) / 320, (180 - iz) / 360);
   }
   for (let i = 0; i < segs; i++) {
     const a = i * 2;
@@ -416,121 +400,19 @@ function buildChamferedPodiumDeck(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Solid chamfered podium perimeter wall + colonnade pilasters descending cleanly to y=0.
- */
-function buildPodiumWallAndPilasters(): { wall: THREE.BufferGeometry; pilasters: THREE.BufferGeometry } {
-  const segs = 144;
-  const wPos: number[] = [];
-  const wIdx: number[] = [];
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const [tx, tz] = chamferRectPoint(theta, 154, 174, 46);
-    const [bx, bz] = chamferRectPoint(theta, 156, 176, 46);
-    wPos.push(bx, -0.3, bz);
-    wPos.push(tx, PODIUM_Y, tz);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    wIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
-  const wall = new THREE.BufferGeometry();
-  wall.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
-  wall.setIndex(wIdx);
-  wall.computeVertexNormals();
-
-  const pPos: number[] = [];
-  const pNorm: number[] = [];
-  const pIdx: number[] = [];
-  const count = 84;
-  for (let i = 0; i < count; i++) {
-    const theta = (i / count) * Math.PI * 2;
-    const [px, pz] = chamferRectPoint(theta, 155.2, 175.2, 46);
-    appendBox(pPos, pNorm, pIdx, px, PODIUM_Y * 0.5, pz, 1.4, PODIUM_Y, 1.4, -theta);
-  }
-  const pilasters = new THREE.BufferGeometry();
-  pilasters.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
-  pilasters.setAttribute('normal', new THREE.Float32BufferAttribute(pNorm, 3));
-  pilasters.setIndex(pIdx);
-
-  return { wall, pilasters };
-}
-
-/**
- * Merges 4 grounded ceremonial stepped grand staircases descending cleanly from podium (y=6.5) to y=0.
- */
-function buildGrandStaircasesGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  const steps = 10;
-
-  const addStair = (cx: number, cz: number, dirX: number, dirZ: number, width: number, run: number) => {
-    const yaw = Math.atan2(dirX, dirZ);
-    for (let s = 0; s < steps; s++) {
-      const frac = s / steps;
-      const dist = (frac + 0.5 / steps) * run;
-      const h = PODIUM_Y * (1 - frac);
-      const stepRun = run / steps + 0.2;
-      appendBox(
-        positions,
-        normals,
-        indices,
-        cx + dirX * dist,
-        h * 0.5 - 0.15,
-        cz + dirZ * dist,
-        width,
-        h + 0.3,
-        stepRun,
-        yaw
-      );
-    }
-    // Flanking cheek walls
-    const px = -dirZ;
-    const pz = dirX;
-    for (const side of [-1, 1]) {
-      appendBox(
-        positions,
-        normals,
-        indices,
-        cx + dirX * (run * 0.5) + px * (width * 0.5 + 1.1) * side,
-        PODIUM_Y * 0.35,
-        cz + dirZ * (run * 0.5) + pz * (width * 0.5 + 1.1) * side,
-        2.2,
-        PODIUM_Y * 0.78,
-        run,
-        yaw
-      );
-    }
-  };
-
-  addStair(0, -173, 0, -1, 56, 36); // North forecourt (Beach Rd / Granger Bay)
-  addStair(153, 0, 1, 0, 62, 34); // East Fan Walk / Fritz Sonnenberg plaza
-  addStair(0, 173, 0, 1, 56, 32); // South (Helen Suzman Blvd)
-  addStair(-153, 0, -1, 0, 48, 30); // West (Green Point Park & Athletics)
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setIndex(indices);
-  return geo;
-}
-
-function buildFlatRingGeometry(
-  rxOut: number,
-  rzOut: number,
-  expOut: number,
-  rxIn: number,
-  rzIn: number,
-  yLevel: number
-): THREE.BufferGeometry {
+function buildFlatRingGeometry(rxIn: number, rzIn: number, yLevel: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
   const segs = 128;
 
   for (let i = 0; i <= segs; i++) {
     const theta = (i / segs) * Math.PI * 2;
-    const [ox, oz] = superellipseXZ(theta, rxOut, rzOut, expOut);
+    // Sample the veil at the actual slab elevation. Fixed radii clip the saddle at its peaks.
+    const v = (yLevel - VEIL_BASE) / (stadiumRimHeight(theta) - VEIL_BASE);
+    const flare = v > 0 ? vesselFlare(v) - 0.17 : 0;
+    const [ox, oz] = v > 0
+      ? superellipseXZ(theta, BASE_RX + flare, BASE_RZ + flare, FACADE_EXP)
+      : superellipseXZ(theta, 50, 76, 2);
     const ix = rxIn * Math.cos(theta);
     const iz = rzIn * Math.sin(theta);
     positions.push(ox, yLevel, oz);
@@ -548,9 +430,102 @@ function buildFlatRingGeometry(
   return geo;
 }
 
+export function advanceRoofOpacity(current: number, stage: CameraStage, dt: number, reducedMotion: boolean) {
+  const target = stage === 'landing' || stage === 'seated' ? 0.94 : 0;
+  if (reducedMotion) return target;
+  const next = THREE.MathUtils.damp(current, target, 8, Math.min(dt, 0.1));
+  return Math.abs(next - target) < 0.005 ? target : next;
+}
+
+const topF = vesselFlare(1.0);
+const crownRX = BASE_RX + topF;
+const crownRZ = BASE_RZ + topF;
+
+export function roofBeamMatrix(index: number) {
+  const theta = (index / 72) * Math.PI * 2;
+  const rimH = stadiumRimHeight(theta);
+  const [ox, oz] = superellipseXZ(theta, crownRX - 1.0, crownRZ - 1.0, FACADE_EXP);
+  const [ix, iz] = superellipseXZ(theta, INNER_RX, INNER_RZ, INNER_EXP);
+  const outer = new THREE.Vector3(ox, rimH - 1.5, oz);
+  const inner = new THREE.Vector3(ix, rimH - 4.1, iz);
+  const matrix = new THREE.Matrix4().lookAt(inner, outer, THREE.Object3D.DEFAULT_UP);
+  matrix.scale(new THREE.Vector3(1, 1, outer.distanceTo(inner)));
+  return matrix.setPosition(outer.lerp(inner, 0.5));
+}
+
+export function buildShellGeometry() {
+  const facadeOuter = buildFlaredFacadeGeometry();
+  const rakerColumns = buildInnerRakerColumnsGeometry(72);
+  const concourseGlazing = buildGalleryProfile([
+    [-1.1, PODIUM_Y, '#172932'], [-1.1, 7.4, '#364b52'], [-1.1, 9.65, '#607883'],
+    [-1.1, 11.2, '#192e39'], [-1.1, 11.68, '#132631'], [0.78, 11.68, '#6d7e7e'],
+    [0.78, VEIL_BASE, '#f1f4ed'], [0, VEIL_BASE, '#cad5dc'],
+  ]);
+
+  const roofOuter = buildSaddleSuperRingGeometry(
+    crownRX - 0.6,
+    crownRZ - 0.6,
+    FACADE_EXP,
+    MID_RX,
+    MID_RZ,
+    MID_EXP,
+    0.15,
+    2.3,
+    8
+  );
+  const roofInnerGlass = buildSaddleSuperRingGeometry(
+    MID_RX,
+    MID_RZ,
+    MID_EXP,
+    INNER_RX,
+    INNER_RZ,
+    INNER_EXP,
+    2.3,
+    3.0,
+    4
+  );
+  const outerCrown = buildSuperRimTubeGeometry(crownRX - 0.8, crownRZ - 0.8, FACADE_EXP, 0.0, 0.95);
+  const innerTensionRing = buildSuperRimTubeGeometry(INNER_RX, INNER_RZ, INNER_EXP, 2.95, 0.6);
+  const purlins = buildRoofPurlinsGeometry();
+
+  const podiumTopDeck = buildChamferedPodiumDeck();
+  const podiumWall = buildGalleryProfile([
+    [2, -0.25, '#4f5856'], [1.8, 0.72, '#777d76'], [0.1, 4.8, '#a9aaa3'],
+    [-0.17, 5.35, '#676f6b'], [0, 5.6, '#5f6866'], [0, 5.72, '#dfdfd6'], [0, PODIUM_Y, '#f4f1e5'],
+  ], true);
+  const upperConcourse = buildFlatRingGeometry(91.5, 114.5, 30.4);
+  const midConcourse = buildFlatRingGeometry(72.5, 98.5, 14.3);
+  const lowerApron = buildFlatRingGeometry(38.5, 64.5, 0.02);
+
+  const trussGeo = new THREE.BoxGeometry(0.25, 0.48, 1);
+  const floodlightGeo = new THREE.BoxGeometry(2.5, 0.72, 1.2);
+
+  return {
+    facadeOuter,
+    rakerColumns,
+    concourseGlazing,
+    roofOuter,
+    roofInnerGlass,
+    outerCrown,
+    innerTensionRing,
+    purlins,
+    podiumTopDeck,
+    podiumWall,
+    galleryColumns: buildGalleryColumns(),
+    ...buildPlazaGeometry(),
+    upperConcourse,
+    midConcourse,
+    lowerApron,
+    trussGeo,
+    floodlightGeo,
+  };
+}
+
 export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
   void variant; // Future v2.1 GLB loader mounts cape-town-stadium-shell.glb using the same world contract.
 
+  const reducedMotion = useReducedMotion();
+  const spanRef = useRef<THREE.Group>(null);
   const roofGroupRef = useRef<THREE.Group>(null);
   const trussesRef = useRef<THREE.InstancedMesh>(null);
   const floodlightsRef = useRef<THREE.InstancedMesh>(null);
@@ -569,101 +544,19 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       facadeBump: createFacadeBumpTexture(),
       roofOuter: createRoofOuterTexture(),
       podiumPlaza: createPodiumPlazaTexture(),
+      gateSigns: createGateSignsTexture(),
     }),
     []
   );
 
-  const topF = vesselFlare(1.0);
-  const crownRX = BASE_RX + topF;
-  const crownRZ = BASE_RZ + topF;
-
-  const geometries = useMemo(() => {
-    const facadeOuter = buildFlaredFacadeGeometry(BASE_RX, BASE_RZ, PODIUM_Y, 1.0, 0, 16);
-    const curvedRibs = buildCurvedRibsGeometry(72);
-    const rakerColumns = buildInnerRakerColumnsGeometry(72);
-    const concourseGlazing = buildConcourseGlazingGeometry();
-
-    const roofOuter = buildSaddleSuperRingGeometry(
-      crownRX - 0.6,
-      crownRZ - 0.6,
-      FACADE_EXP,
-      MID_RX,
-      MID_RZ,
-      MID_EXP,
-      0.15,
-      2.3,
-      8
-    );
-    const roofInnerGlass = buildSaddleSuperRingGeometry(
-      MID_RX,
-      MID_RZ,
-      MID_EXP,
-      INNER_RX,
-      INNER_RZ,
-      INNER_EXP,
-      2.3,
-      3.0,
-      4
-    );
-    const outerCrown = buildSuperRimTubeGeometry(crownRX - 0.8, crownRZ - 0.8, FACADE_EXP, 0.0, 1.25);
-    const innerTensionRing = buildSuperRimTubeGeometry(INNER_RX, INNER_RZ, INNER_EXP, 2.95, 0.78);
-    const purlins = buildRoofPurlinsGeometry();
-
-    const podiumTopDeck = buildChamferedPodiumDeck();
-    const { wall: podiumWall, pilasters: podiumPilasters } = buildPodiumWallAndPilasters();
-    const grandStaircases = buildGrandStaircasesGeometry();
-    const upperConcourse = buildFlatRingGeometry(crownRX - 4.0, crownRZ - 4.0, FACADE_EXP, 91.5, 114.5, 30.4);
-    const midConcourse = buildFlatRingGeometry(BASE_RX + 6.5, BASE_RZ + 6.5, FACADE_EXP, 72.5, 98.5, 14.3);
-    const lowerApron = buildFlatRingGeometry(50, 76, 2.0, 38.5, 64.5, 0.02);
-
-    const trussGeo = new THREE.BoxGeometry(0.52, 0.95, 1);
-    const floodlightGeo = new THREE.BoxGeometry(2.5, 0.72, 1.2);
-
-    return {
-      facadeOuter,
-      curvedRibs,
-      rakerColumns,
-      concourseGlazing,
-      roofOuter,
-      roofInnerGlass,
-      outerCrown,
-      innerTensionRing,
-      purlins,
-      podiumTopDeck,
-      podiumWall,
-      podiumPilasters,
-      grandStaircases,
-      upperConcourse,
-      midConcourse,
-      lowerApron,
-      trussGeo,
-      floodlightGeo,
-    };
-  }, [crownRX, crownRZ]);
+  const geometries = useMemo(buildShellGeometry, []);
 
   useEffect(() => {
     const dummy = new THREE.Object3D();
 
     if (trussesRef.current) {
-      const count = 72;
-      const pOut = new THREE.Vector3();
-      const pIn = new THREE.Vector3();
-      const mid = new THREE.Vector3();
-      for (let i = 0; i < count; i++) {
-        const theta = (i / count) * Math.PI * 2;
-        const rimH = stadiumRimHeight(theta);
-        const [ox, oz] = superellipseXZ(theta, crownRX - 1.0, crownRZ - 1.0, FACADE_EXP);
-        const [ix, iz] = superellipseXZ(theta, INNER_RX, INNER_RZ, INNER_EXP);
-        pOut.set(ox, rimH - 0.55, oz);
-        pIn.set(ix, rimH - 3.15, iz);
-        mid.addVectors(pOut, pIn).multiplyScalar(0.5);
-        const len = pOut.distanceTo(pIn);
-
-        dummy.position.copy(mid);
-        dummy.lookAt(pIn);
-        dummy.scale.set(1, 1, len);
-        dummy.updateMatrix();
-        trussesRef.current.setMatrixAt(i, dummy.matrix);
+      for (let i = 0; i < 72; i++) {
+        trussesRef.current.setMatrixAt(i, roofBeamMatrix(i));
       }
       trussesRef.current.instanceMatrix.needsUpdate = true;
       trussesRef.current.computeBoundingSphere();
@@ -685,7 +578,7 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       floodlightsRef.current.instanceMatrix.needsUpdate = true;
       floodlightsRef.current.computeBoundingSphere();
     }
-  }, [crownRX, crownRZ]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -693,28 +586,25 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       textures.facadeBump.dispose();
       textures.roofOuter.dispose();
       textures.podiumPlaza.dispose();
+      textures.gateSigns.dispose();
       Object.values(geometries).forEach((g) => g.dispose());
     };
   }, [geometries, textures]);
 
   // Smooth RoofCanopy fade across ALL roof children (outer, glass, trusses, purlins, crown, inner ring, pods)
   useFrame((_, rawDelta) => {
-    const delta = Math.min(rawDelta, 0.1);
     const { stage, hideRoof } = useStadiumStore.getState();
 
     if (roofGroupRef.current) {
       roofGroupRef.current.visible = !hideRoof;
     }
 
-    const targetOpacity = stage === 'landing' || stage === 'seated' ? 0.94 : 0.16;
-    const speed = 1 - Math.exp(-delta * 6.5);
-    const next =
-      transientScene.roofOpacityCurrent +
-      (targetOpacity - transientScene.roofOpacityCurrent) * speed;
+    const next = advanceRoofOpacity(transientScene.roofOpacityCurrent, stage, rawDelta, reducedMotion);
     transientScene.roofOpacityCurrent = next;
 
+    if (spanRef.current) spanRef.current.visible = next > 0;
     const solidEnough = next > 0.6;
-    const showStructure = next > 0.36;
+    const showStructure = next > 0.04;
 
     if (outerRoofMatRef.current) {
       outerRoofMatRef.current.opacity = next;
@@ -733,11 +623,11 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       purlinMatRef.current.depthWrite = solidEnough;
     }
     if (crownMatRef.current) {
-      crownMatRef.current.opacity = Math.max(0.26, next);
+      crownMatRef.current.opacity = Math.max(0.78, next);
       crownMatRef.current.depthWrite = solidEnough;
     }
     if (innerRingMatRef.current) {
-      innerRingMatRef.current.opacity = Math.max(0.0, (next - 0.12) * 1.1);
+      innerRingMatRef.current.opacity = next;
       innerRingMatRef.current.depthWrite = solidEnough;
     }
     if (floodlightMatRef.current) {
@@ -749,26 +639,31 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
 
   return (
     <group name="StadiumShell">
-      {/* Chamfered-rectangular Green Point granite podium deck, architectural stone wall & pilasters */}
+      {/* Chamfered Green Point granite podium and glazed concourse gallery */}
       <mesh geometry={geometries.podiumTopDeck} receiveShadow raycast={passThroughRaycast}>
         <meshStandardMaterial
           map={textures.podiumPlaza}
-          color="#ebe6dc"
+          color="#fffdf8"
           roughness={0.88}
           metalness={0.04}
           side={THREE.DoubleSide}
         />
       </mesh>
       <mesh geometry={geometries.podiumWall} castShadow receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#8f9496" roughness={0.86} metalness={0.06} side={THREE.DoubleSide} />
+        <meshStandardMaterial vertexColors roughness={0.86} />
       </mesh>
-      <mesh geometry={geometries.podiumPilasters} castShadow receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#d2cdc3" roughness={0.84} metalness={0.04} />
+      <mesh geometry={geometries.galleryColumns} castShadow receiveShadow raycast={passThroughRaycast}>
+        <meshStandardMaterial color="#c8ccc7" roughness={0.84} />
       </mesh>
 
-      {/* Four grounded stepped ceremonial grand staircases descending cleanly to grade */}
-      <mesh geometry={geometries.grandStaircases} castShadow receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#dad4c8" roughness={0.86} metalness={0.04} />
+      <mesh geometry={geometries.arrivalPlaza} castShadow receiveShadow raycast={passThroughRaycast}>
+        <meshStandardMaterial vertexColors roughness={0.8} />
+      </mesh>
+      <mesh geometry={geometries.gateSigns} raycast={passThroughRaycast}>
+        <meshBasicMaterial map={textures.gateSigns} toneMapped={false} />
+      </mesh>
+      <mesh geometry={geometries.contactShadows} raycast={passThroughRaycast}>
+        <meshBasicMaterial vertexColors transparent depthWrite={false} />
       </mesh>
 
       {/* Internal concourse slab rings sealing gaps cleanly between tiers and flared facade */}
@@ -784,7 +679,7 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
 
       {/* Recessed dark glazed turnstile/concourse gallery at podium level */}
       <mesh geometry={geometries.concourseGlazing} raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#243342" roughness={0.26} metalness={0.48} side={THREE.DoubleSide} />
+        <meshStandardMaterial vertexColors roughness={0.3} metalness={0.12} side={THREE.DoubleSide} />
       </mesh>
 
       {/* 72 angled concrete structural raker columns (visible behind PTFE veil & open clerestory) */}
@@ -792,54 +687,27 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
         <meshStandardMaterial color="#bdc6ce" roughness={0.78} metalness={0.12} />
       </mesh>
 
-      {/* 72 slender flush vertical facade mullions following exact outward flare */}
-      <mesh geometry={geometries.curvedRibs} castShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#dde5ec" roughness={0.42} metalness={0.32} side={THREE.DoubleSide} />
-      </mesh>
-
-      {/* Iconic outward-flaring 14-band pleated silver-white PTFE translucent membrane veil */}
-      <mesh geometry={geometries.facadeOuter} castShadow receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial
+      {/* Diffuse light through the woven fabric, with a soft grazing sheen as the camera orbits. */}
+      <mesh geometry={geometries.facadeOuter} castShadow raycast={passThroughRaycast}>
+        <meshPhysicalMaterial
           map={textures.facade}
+          emissiveMap={textures.facade}
+          emissive="#edf6ff"
+          emissiveIntensity={0.22}
           bumpMap={textures.facadeBump}
-          bumpScale={0.35}
-          color="#f4f8fb"
-          roughness={0.38}
-          metalness={0.12}
+          bumpScale={0.1}
+          sheen={0.85}
+          sheenColor="#eff8ff"
+          sheenRoughness={0.64}
+          roughness={0.47}
           transparent
-          opacity={0.9}
+          opacity={0.96}
           side={THREE.DoubleSide}
         />
       </mesh>
 
-      {/* Named RoofCanopy sub-group — preserves semi-transparency, pass-through raycasting & Hide Roof toggle */}
+      {/* The crown outlines the open bowl until the whole roof is explicitly hidden. */}
       <group ref={roofGroupRef} name="RoofCanopy">
-        <mesh geometry={geometries.roofOuter} castShadow receiveShadow raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={outerRoofMatRef}
-            map={textures.roofOuter}
-            color="#eef3f8"
-            roughness={0.3}
-            metalness={0.2}
-            transparent
-            opacity={0.94}
-            side={THREE.DoubleSide}
-          />
-        </mesh>
-
-        <mesh geometry={geometries.roofInnerGlass} raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={innerGlassMatRef}
-            color="#bee0f7"
-            roughness={0.12}
-            metalness={0.38}
-            transparent
-            opacity={0.38}
-            depthWrite={false}
-            side={THREE.DoubleSide}
-          />
-        </mesh>
-
         <mesh geometry={geometries.outerCrown} raycast={passThroughRaycast}>
           <meshStandardMaterial
             ref={crownMatRef}
@@ -851,52 +719,83 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
           />
         </mesh>
 
-        <mesh geometry={geometries.innerTensionRing} raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={innerRingMatRef}
-            color="#c6d2de"
-            roughness={0.34}
-            metalness={0.58}
-            transparent
-            opacity={0.92}
-          />
-        </mesh>
+        <group ref={spanRef} name="RoofSpan">
+          <mesh geometry={geometries.roofOuter} renderOrder={2} castShadow raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={outerRoofMatRef}
+              map={textures.roofOuter}
+              color="#fffefb"
+              roughness={0.37}
+              metalness={0.08}
+              transparent
+              opacity={0.94}
+              side={THREE.DoubleSide}
+              forceSinglePass
+            />
+          </mesh>
 
-        <mesh geometry={geometries.purlins} raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={purlinMatRef}
-            color="#8f9faf"
-            roughness={0.4}
-            metalness={0.5}
-            transparent
-            opacity={0.85}
-            side={THREE.DoubleSide}
-          />
-        </mesh>
+          <mesh geometry={geometries.roofInnerGlass} renderOrder={2} raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={innerGlassMatRef}
+              color="#b5d6e1"
+              roughness={0.12}
+              metalness={0.38}
+              transparent
+              opacity={0.38}
+              depthWrite={false}
+              side={THREE.DoubleSide}
+              forceSinglePass
+            />
+          </mesh>
 
-        <instancedMesh ref={trussesRef} args={[geometries.trussGeo, undefined, 72]} raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={trussMatRef}
-            color="#7e90a2"
-            roughness={0.4}
-            metalness={0.52}
-            transparent
-            opacity={0.9}
-          />
-        </instancedMesh>
+          <mesh geometry={geometries.innerTensionRing} raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={innerRingMatRef}
+              color="#c6d2de"
+              roughness={0.34}
+              metalness={0.58}
+              transparent
+              opacity={0.92}
+            />
+          </mesh>
 
-        <instancedMesh ref={floodlightsRef} args={[geometries.floodlightGeo, undefined, 36]} raycast={passThroughRaycast}>
-          <meshStandardMaterial
-            ref={floodlightMatRef}
-            color="#eef4f9"
-            emissive="#f8fbff"
-            emissiveIntensity={0.38}
-            roughness={0.26}
-            metalness={0.42}
-            transparent
-            opacity={0.94}
-          />
-        </instancedMesh>
+          <mesh geometry={geometries.purlins} raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={purlinMatRef}
+              color="#bccbd1"
+              roughness={0.4}
+              metalness={0.5}
+              transparent
+              opacity={0.85}
+              side={THREE.DoubleSide}
+              forceSinglePass
+            />
+          </mesh>
+
+          <instancedMesh ref={trussesRef} args={[geometries.trussGeo, undefined, 72]} raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={trussMatRef}
+              color="#b7c5cd"
+              roughness={0.4}
+              metalness={0.52}
+              transparent
+              opacity={0.9}
+            />
+          </instancedMesh>
+
+          <instancedMesh ref={floodlightsRef} args={[geometries.floodlightGeo, undefined, 36]} raycast={passThroughRaycast}>
+            <meshStandardMaterial
+              ref={floodlightMatRef}
+              color="#eef4f9"
+              emissive="#f8fbff"
+              emissiveIntensity={0.38}
+              roughness={0.26}
+              metalness={0.42}
+              transparent
+              opacity={0.94}
+            />
+          </instancedMesh>
+        </group>
       </group>
     </group>
   );

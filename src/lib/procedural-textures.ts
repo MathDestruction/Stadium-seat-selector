@@ -24,8 +24,8 @@ export function createRugbyPitchTexture(): THREE.CanvasTexture {
   const wx = (x: number) => ((x + apronW * 0.5) / apronW) * width;
   const wz = (z: number) => ((z + apronL * 0.5) / apronL) * height;
 
-  // Base apron turf (richer stadium perimeter green)
-  ctx.fillStyle = '#2d6339';
+  // Keep the mowing direction legible without turning the field into a grid.
+  ctx.fillStyle = '#396d3f';
   ctx.fillRect(0, 0, width, height);
 
   // Mowed alternating grass stripes inside pitch + in-goals (-34..+34, -60..+60)
@@ -34,14 +34,14 @@ export function createRugbyPitchTexture(): THREE.CanvasTexture {
   for (let i = 0; i < stripeCount; i++) {
     const z0 = -60 + i * stripeZStep;
     const z1 = z0 + stripeZStep;
-    ctx.fillStyle = i % 2 === 0 ? '#3a7f46' : '#468f50';
+    ctx.fillStyle = i % 2 === 0 ? '#477e43' : '#4d8647';
     ctx.fillRect(wx(-34), wz(z0), wx(34) - wx(-34), wz(z1) - wz(z0) + 1);
   }
 
   // Subtle cross-mow checker sheen
   for (let j = 0; j < 10; j++) {
     const x0 = -34 + j * (68 / 10);
-    ctx.fillStyle = j % 2 === 0 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.024)';
+    ctx.fillStyle = j % 2 === 0 ? 'rgba(255,255,225,0.012)' : 'rgba(0,34,10,0.012)';
     ctx.fillRect(wx(x0), wz(-60), wx(x0 + 68 / 10) - wx(x0), wz(60) - wz(-60));
   }
 
@@ -52,77 +52,66 @@ export function createRugbyPitchTexture(): THREE.CanvasTexture {
   ctx.fillStyle = wear;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle organic turf grain
-  for (let n = 0; n < 4500; n++) {
-    const px = hash2d(n * 1.13 + 3.1) * width;
-    const py = hash2d(n * 2.71 + 7.9) * height;
-    ctx.fillStyle = n % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(0,25,10,0.045)';
-    ctx.fillRect(px, py, 2, 4);
+  // Two scales of mottling survive mip filtering from the upper rows.
+  const grain = document.createElement('canvas');
+  grain.width = 256;
+  grain.height = 512;
+  const noise = grain.getContext('2d')!;
+  const pixels = noise.createImageData(grain.width, grain.height);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const level = hash2d(i + 37) * 235;
+    pixels.data[i] = level;
+    pixels.data[i + 1] = level + 22;
+    pixels.data[i + 2] = level * 0.64;
+    pixels.data[i + 3] = 255;
   }
+  noise.putImageData(pixels, 0, 0);
+  ctx.save();
+  ctx.globalAlpha = 0.047;
+  ctx.drawImage(grain, 0, 0, width, height);
+  ctx.globalAlpha = 0.031;
+  ctx.drawImage(grain, 0, 0, 38, 76, 0, 0, width, height);
+  ctx.restore();
 
   // Subtle in-goal Springbok green bands (clean, no trademarks)
   ctx.fillStyle = 'rgba(11, 79, 58, 0.24)';
   ctx.fillRect(wx(-34), wz(-60), wx(34) - wx(-34), wz(-50) - wz(-60));
   ctx.fillRect(wx(-34), wz(50), wx(34) - wx(-34), wz(60) - wz(50));
 
-  const drawLine = (x1: number, z1: number, x2: number, z2: number, dash: number[] = [], lw = 4) => {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(250, 252, 250, 0.94)';
-    ctx.lineWidth = lw;
-    ctx.setLineDash(dash);
+  const drawLine = (x1: number, z1: number, x2: number, z2: number, lineWidth = 3) => {
+    ctx.strokeStyle = 'rgba(247, 249, 232, 0.93)';
+    ctx.lineWidth = lineWidth;
     ctx.beginPath();
     ctx.moveTo(wx(x1), wz(z1));
     ctx.lineTo(wx(x2), wz(z2));
     ctx.stroke();
-    ctx.restore();
   };
 
-  // Outer perimeter (touchlines & dead-ball lines)
-  drawLine(-34, -60, 34, -60, [], 5);
-  drawLine(-34, 60, 34, 60, [], 5);
-  drawLine(-34, -60, -34, 60, [], 5);
-  drawLine(34, -60, 34, 60, [], 5);
+  for (const x of [-34, 34]) drawLine(x, -60, x, 60, 3.6);
+  for (const z of [-60, -50, -28, 0, 28, 50, 60]) drawLine(-34, z, 34, z, 4);
 
-  // Try lines (-50, +50)
-  drawLine(-34, -50, 34, -50, [], 5);
-  drawLine(-34, 50, 34, 50, [], 5);
-
-  // 22-meter lines (-28, +28)
-  drawLine(-34, -28, 34, -28, [], 4.5);
-  drawLine(-34, 28, 34, 28, [], 4.5);
-
-  // Halfway line (0)
-  drawLine(-34, 0, 34, 0, [], 5);
-
-  // 10-meter dashed lines (-10, +10)
-  drawLine(-34, -10, 34, -10, [18, 16], 3.5);
-  drawLine(-34, 10, 34, 10, [18, 16], 3.5);
-
-  // 5-meter & 15-meter dashed lines running along Z
-  drawLine(-29, -45, -29, 45, [14, 20], 3);
-  drawLine(29, -45, 29, 45, [14, 20], 3);
-  drawLine(-19, -45, -19, 45, [14, 20], 3);
-  drawLine(19, -45, 19, 45, [14, 20], 3);
-
-  for (const sideZ of [-45, 45]) {
-    for (let x = -29; x <= 29; x += 10) {
-      drawLine(x - 1.5, sideZ, x + 1.5, sideZ, [], 3);
-    }
+  // Five-metre dashes aligned at the intersections, in world coordinates.
+  for (const z of [-45, -10, 10, 45]) {
+    for (const x of [-29, -19, -5.3, 5.3, 19, 29]) drawLine(x - 2.5, z, x + 2.5, z);
   }
+  for (const x of [-29, -19, 19, 29]) {
+    for (const z of [-42.5, -28, -10, 0, 10, 28, 42.5]) drawLine(x, z - 2.5, x, z + 2.5);
+  }
+  drawLine(0, -0.5, 0, 0.5, 4);
 
-  // Subtle painted venue numeral markers near 22s (clean architectural typography)
-  ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  ctx.font = '700 44px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,238,0.33)';
+  ctx.font = '800 42px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('22', wx(-24), wz(-25));
-  ctx.fillText('22', wx(24), wz(25));
-
-  // Center spot
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(wx(0), wz(0), 6, 0, Math.PI * 2);
-  ctx.fill();
+  for (const x of [-24, 24]) {
+    for (const z of [-25, 25]) {
+      ctx.save();
+      ctx.translate(wx(x), wz(z));
+      ctx.rotate(x > 0 ? -Math.PI / 2 : Math.PI / 2);
+      ctx.fillText('22', 0, 0);
+      ctx.restore();
+    }
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -135,232 +124,204 @@ export function createRugbyPitchTexture(): THREE.CanvasTexture {
  * Generates Cape Town Stadium's signature 14-band pleated silver-white PTFE fiberglass membrane veil.
  */
 export function createFacadeMembraneTexture(): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const width = canvas.width = 1024;
+  const height = canvas.height = 14 * 48;
   const ctx = canvas.getContext('2d')!;
 
-  const bg = ctx.createLinearGradient(0, 0, 0, height);
-  bg.addColorStop(0, '#f4f7fa');
-  bg.addColorStop(0.45, '#e5ebf0');
-  bg.addColorStop(0.85, '#cfd8e0');
-  bg.addColorStop(1, '#bcc6cf');
-  ctx.fillStyle = bg;
+  // Canvas top is the saddle rim. Translucent fabric darkens towards the concourse.
+  const fabric = ctx.createLinearGradient(0, 0, 0, height);
+  fabric.addColorStop(0, '#edf3f5');
+  fabric.addColorStop(0.08, '#fffffb');
+  fabric.addColorStop(0.4, '#f3f8fe');
+  fabric.addColorStop(0.72, '#dce9f2');
+  fabric.addColorStop(0.92, '#bccfd9');
+  fabric.addColorStop(1, '#839ca8');
+  ctx.fillStyle = fabric;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle woven glass-fabric crosshatch grain
-  ctx.fillStyle = 'rgba(130, 145, 160, 0.045)';
-  for (let x = 0; x < width; x += 6) {
-    ctx.fillRect(x, 0, 1, height);
+  // The ribs sit behind the cloth. Their shadows diffuse across each bay.
+  for (let i = 0; i <= 12; i++) {
+    const x = width * i / 12;
+    const rib = ctx.createLinearGradient(x - 26, 0, x + 26, 0);
+    rib.addColorStop(0, 'rgba(87,109,122,0)');
+    rib.addColorStop(0.44, 'rgba(87,109,122,0.075)');
+    rib.addColorStop(0.5, 'rgba(82,99,111,0.14)');
+    rib.addColorStop(0.63, 'rgba(255,254,244,0.14)');
+    rib.addColorStop(1, 'rgba(255,254,244,0)');
+    ctx.fillStyle = rib;
+    ctx.fillRect(x - 26, 0, 52, height);
   }
 
-  // Iconic 14 horizontal louvered PTFE tension bands
-  const bands = 14;
-  const bandH = height / bands;
-  for (let i = 0; i < bands; i++) {
-    const y = i * bandH;
-    const g = ctx.createLinearGradient(0, y, 0, y + bandH);
-    g.addColorStop(0, 'rgba(255,255,255,0.68)');
-    g.addColorStop(0.22, 'rgba(238,244,249,0.28)');
-    g.addColorStop(0.76, 'rgba(182,196,210,0.22)');
-    g.addColorStop(0.92, 'rgba(98,116,134,0.34)');
-    g.addColorStop(1, 'rgba(66,82,98,0.44)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y, width, bandH);
-
-    // Delicate silver lip highlight along bottom of overlap
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.fillRect(0, y + 1, width, 1.5);
+  const band = height / 14;
+  for (let i = 0; i < 14; i++) {
+    const y = i * band;
+    const roll = ctx.createLinearGradient(0, y, 0, y + band);
+    roll.addColorStop(0, 'rgba(255,255,252,0.54)');
+    roll.addColorStop(0.21, 'rgba(255,255,252,0.18)');
+    roll.addColorStop(0.52, 'rgba(240,248,255,0.02)');
+    roll.addColorStop(0.87, 'rgba(82,107,126,0.065)');
+    roll.addColorStop(0.98, 'rgba(60,89,107,0.25)');
+    roll.addColorStop(1, 'rgba(60,89,107,0.18)');
+    ctx.fillStyle = roll;
+    ctx.fillRect(0, y, width, band);
   }
-
-  // Delicate vertical structural bay seam shadows (12 bays per tile × 6 repeats = 72 bays)
-  const seams = 12;
-  for (let s = 0; s < seams; s++) {
-    const x = (s / seams) * width;
-    const sg = ctx.createLinearGradient(x - 4, 0, x + 4, 0);
-    sg.addColorStop(0, 'rgba(84,98,114,0)');
-    sg.addColorStop(0.5, 'rgba(72,88,104,0.22)');
-    sg.addColorStop(1, 'rgba(84,98,114,0)');
-    ctx.fillStyle = sg;
-    ctx.fillRect(x - 4, 0, 8, height);
-  }
-
-  // Slight base translucency shading band near concourse colonnade
-  const baseShade = ctx.createLinearGradient(0, height * 0.86, 0, height);
-  baseShade.addColorStop(0, 'rgba(30,45,58,0)');
-  baseShade.addColorStop(1, 'rgba(30,45,58,0.28)');
-  ctx.fillStyle = baseShade;
-  ctx.fillRect(0, height * 0.86, width, height * 0.14);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.repeat.set(6, 1);
   texture.anisotropy = 8;
-  texture.needsUpdate = true;
   return texture;
 }
 
-/**
- * Matching greyscale bump map for the 14 horizontal louvered PTFE strips.
- */
+/** A continuous profile across the rolled joints avoids hard vertical creases. */
 export function createFacadeBumpTexture(): THREE.CanvasTexture {
-  const width = 512;
-  const height = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = 192;
+  canvas.height = 14 * 32;
   const ctx = canvas.getContext('2d')!;
-
-  const bands = 14;
-  const bandH = height / bands;
-  for (let i = 0; i < bands; i++) {
-    const y = i * bandH;
-    const g = ctx.createLinearGradient(0, y, 0, y + bandH);
-    g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.75, '#b8b8b8');
-    g.addColorStop(0.95, '#3a3a3a');
-    g.addColorStop(1, '#181818');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y, width, bandH);
+  for (let y = 0; y < canvas.height; y += 32) {
+    const fold = ctx.createLinearGradient(0, y, 0, y + 32);
+    fold.addColorStop(0, '#686868');
+    fold.addColorStop(0.16, '#a7a7a7');
+    fold.addColorStop(0.42, '#cecece');
+    fold.addColorStop(0.78, '#999999');
+    fold.addColorStop(0.94, '#555555');
+    fold.addColorStop(1, '#686868');
+    ctx.fillStyle = fold;
+    ctx.fillRect(0, y, canvas.width, 32);
   }
-
-  // Subtle vertical rib grooves (12 bays × 6 repeat = 72)
-  const seams = 12;
-  for (let s = 0; s < seams; s++) {
-    const x = (s / seams) * width;
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(x, 0, 2, height);
-  }
-
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.repeat.set(6, 1);
   texture.anisotropy = 4;
-  texture.needsUpdate = true;
   return texture;
 }
 
-/**
- * Generates radial panel seams for Cape Town Stadium's bright pearlescent enamelled glass roof ring.
- */
+/** Fritted roof glass, with twelve radial bays repeated six times around the saddle. */
 export function createRoofOuterTexture(): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const width = canvas.width = 1536;
+  const height = canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-
-  const g = ctx.createLinearGradient(0, 0, 0, height);
-  g.addColorStop(0, '#eef3f8');
-  g.addColorStop(0.55, '#e2eaf2');
-  g.addColorStop(0.92, '#cfdbe7');
-  g.addColorStop(1, '#bfd0e0');
-  ctx.fillStyle = g;
+  const glass = ctx.createLinearGradient(0, 0, 0, height);
+  glass.addColorStop(0, '#aec3cf');
+  glass.addColorStop(0.06, '#cfdfe8');
+  glass.addColorStop(0.34, '#e4edf2');
+  glass.addColorStop(0.76, '#f5f7f5');
+  glass.addColorStop(0.96, '#edf2f3');
+  glass.addColorStop(1, '#bccfd6');
+  ctx.fillStyle = glass;
   ctx.fillRect(0, 0, width, height);
 
-  // 8 concentric glazing purlin seams
-  ctx.strokeStyle = 'rgba(92, 112, 132, 0.28)';
-  ctx.lineWidth = 2.5;
-  for (let r = 1; r < 8; r++) {
-    const y = (r / 8) * height;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.42)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(0, y + 2);
-    ctx.lineTo(width, y + 2);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(92, 112, 132, 0.28)';
-    ctx.lineWidth = 2.5;
+  const bay = width / 12;
+  for (let i = 0; i < 12; i++) {
+    const x = i * bay;
+    ctx.fillStyle = i % 2 ? 'rgba(106,141,167,0.095)' : 'rgba(255,250,239,0.12)';
+    ctx.fillRect(x, 0, bay, height);
+    ctx.fillStyle = 'rgba(70,104,122,0.22)';
+    ctx.fillRect(x + bay / 2 - 1, 0, 2, height);
   }
 
-  // 12 radial truss bay seams (repeated 6× around stadium = 72 bays)
-  for (let c = 0; c < 12; c++) {
-    const x = (c / 12) * width;
-    ctx.strokeStyle = 'rgba(72, 90, 108, 0.36)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-    ctx.stroke();
-
-    // Fine midpoint secondary panel mullion
-    const xm = ((c + 0.5) / 12) * width;
-    ctx.strokeStyle = 'rgba(110, 128, 146, 0.16)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(xm, 0);
-    ctx.lineTo(xm, height);
-    ctx.stroke();
+  // A wide, feathered shadow keeps the seams legible at oblique angles without moiré.
+  for (let i = 0; i <= 12; i++) {
+    const x = i * bay;
+    const seam = ctx.createLinearGradient(x - 13, 0, x + 15, 0);
+    seam.addColorStop(0, 'rgba(80,108,126,0)');
+    seam.addColorStop(0.36, 'rgba(80,108,126,0.18)');
+    seam.addColorStop(0.49, 'rgba(57,82,102,0.56)');
+    seam.addColorStop(0.56, 'rgba(70,98,117,0.48)');
+    seam.addColorStop(0.66, 'rgba(255,255,255,0.7)');
+    seam.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = seam;
+    ctx.fillRect(x - 13, 0, 28, height);
+  }
+  for (let row = 1; row < 9; row++) {
+    const y = row * height / 9;
+    ctx.fillStyle = 'rgba(68,97,115,0.22)';
+    ctx.fillRect(0, y, width, 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    ctx.fillRect(0, y + 2, width, 1.3);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.repeat.set(6, 1);
   texture.anisotropy = 8;
-  texture.needsUpdate = true;
   return texture;
 }
 
-/**
- * Generates warm Cape granite & sandstone urban plaza paving for the elevated stadium podium deck.
- */
+/** A single world-aligned paving plan, in metres, matching the chamfered stone deck. */
 export function createPodiumPlazaTexture(): THREE.CanvasTexture {
-  const size = 1024;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = canvas.height = 2048;
   const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#ddd7cc';
-  ctx.fillRect(0, 0, size, size);
-
-  // Checker stone tile tonal variation
-  const tiles = 32;
-  const step = size / tiles;
-  for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      const n = hash2d(tx * 17.3 + ty * 41.9);
-      const tone = 212 + Math.floor(n * 18);
-      ctx.fillStyle = `rgb(${tone}, ${tone - 5}, ${tone - 14})`;
-      ctx.fillRect(tx * step + 1, ty * step + 1, step - 2, step - 2);
+  ctx.scale(canvas.width / 320, canvas.height / 360);
+  ctx.translate(160, 180);
+  ctx.fillStyle = '#b5b0a6';
+  ctx.fillRect(-160, -180, 320, 360);
+  for (let row = -120; row < 120; row++) {
+    for (let col = -54; col <= 54; col++) {
+      const tone = 205 + Math.floor(hash2d(row * 223 + col + 33108) * 11);
+      ctx.fillStyle = `rgb(${tone},${tone - 4},${tone - 12})`;
+      ctx.fillRect(col * 3 + (row % 2) * 1.5, row * 1.5, 2.95, 1.45);
     }
   }
-
-  // Subtle expansion joint bands
-  ctx.strokeStyle = 'rgba(120, 114, 104, 0.24)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i <= tiles; i += 4) {
-    const p = i * step;
-    ctx.beginPath();
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, size);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, p);
-    ctx.lineTo(size, p);
-    ctx.stroke();
+  ctx.fillStyle = 'rgba(81,86,84,0.38)';
+  for (let i = -15; i <= 15; i++) {
+    ctx.fillRect(i * 12 - 0.1, -180, 0.2, 360);
+    ctx.fillRect(-160, i * 12 - 0.1, 320, 0.2);
   }
 
+  // A pair of curved stone inlays ties together the four ceremonial approaches.
+  function perimeter(offset: number) {
+    ctx.beginPath();
+    for (let i = 0; i <= 240; i++) {
+      const theta = i * Math.PI / 120;
+      const c = Math.cos(theta), s = Math.sin(theta);
+      ctx.lineTo((104 + offset) * Math.sign(c) * Math.abs(c) ** (2 / 2.32),
+        (123 + offset) * Math.sign(s) * Math.abs(s) ** (2 / 2.32));
+    }
+    ctx.closePath();
+  }
+  for (const radius of [14, 22]) {
+    perimeter(radius);
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = 'rgba(82,105,107,0.48)';
+    ctx.stroke();
+    perimeter(radius + 1.2);
+    ctx.lineWidth = 0.5;
+    ctx.strokeStyle = 'rgba(251,245,221,0.85)';
+    ctx.stroke();
+  }
+  for (const [angle, edge, width] of [[0, 174, 56], [Math.PI / 2, 154, 62],
+    [Math.PI, 174, 56], [-Math.PI / 2, 154, 48]]) {
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(249,244,230,0.35)';
+    ctx.fillRect(-width / 2, edge - 52, width, 52);
+    for (const side of [-1, 1]) {
+      for (const u of [width / 2, width / 3, width / 6]) {
+        const band = u === width / 2 ? 1.9 : 0.48;
+        ctx.fillStyle = 'rgba(72,101,101,0.55)';
+        ctx.fillRect(side * u - band / 2, edge - 52, band, 52);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Contact occlusion under the spreading vessel, independent of the moving camera.
+  perimeter(-1);
+  for (const [width, opacity] of [[29, 0.045], [22, 0.06], [16, 0.08], [11, 0.12], [7, 0.16], [4, 0.24], [2, 0.36]]) {
+    ctx.lineWidth = width;
+    ctx.strokeStyle = `rgba(19,37,46,${opacity})`;
+    ctx.stroke();
+  }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(5, 5);
-  texture.anisotropy = 4;
-  texture.needsUpdate = true;
+  texture.anisotropy = 8;
   return texture;
 }
 
@@ -368,46 +329,62 @@ export function createPodiumPlazaTexture(): THREE.CanvasTexture {
  * Generates repeating architectural window & slab bands for instanced Cape Town context buildings.
  */
 export function createBuildingFacadeTexture(): THREE.CanvasTexture {
-  const width = 256;
+  const width = 768;
   const height = 512;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  // Top 14% reserved as clean windowless concrete/slate roof region (zero extra draw calls!)
-  ctx.fillStyle = '#c8c3ba';
-  ctx.fillRect(0, 0, width, height * 0.14);
-  ctx.fillStyle = 'rgba(70,80,90,0.08)';
-  ctx.fillRect(14, 14, width - 28, height * 0.14 - 28);
+  // Flat roofs share a parapet, a setback and small service enclosures.
+  ctx.fillStyle = '#e4e2db';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#c2c2bb';
+  ctx.fillRect(38, 9, width - 76, 52);
+  ctx.fillStyle = '#a7aba9';
+  ctx.fillRect(106, 24, 178, 24);
+  ctx.fillStyle = '#d6d8d3';
+  ctx.fillRect(94, 21, 174, 23);
 
-  const wallTop = Math.floor(height * 0.14);
-  ctx.fillStyle = '#f2f0eb';
-  ctx.fillRect(0, wallTop, width, height - wallTop);
-
-  const floors = 10;
-  const fh = (height - wallTop) / floors;
-  const cols = 6;
-  const cw = width / cols;
-
-  for (let f = 0; f < floors; f++) {
-    const y = wallTop + f * fh;
-    ctx.fillStyle = '#d4d0c7';
-    ctx.fillRect(0, y, width, 4);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, y + 4, width, 2);
-
-    for (let c = 0; c < cols; c++) {
-      const x = c * cw;
-      const lit = hash2d(f * 31.7 + c * 19.1);
-      const shade = lit > 0.72 ? '#7890a3' : lit > 0.35 ? '#566d80' : '#435869';
-      ctx.fillStyle = shade;
-      ctx.fillRect(x + 6, y + fh * 0.24, cw - 12, fh * 0.5);
-
-      ctx.fillStyle = 'rgba(220, 236, 248, 0.24)';
-      ctx.fillRect(x + 8, y + fh * 0.27, (cw - 16) * 0.42, fh * 0.4);
+  // Atlas columns correspond to houses, terraces and coastal apartments.
+  const top = Math.round(height * 0.15);
+  const plaster = ctx.createLinearGradient(0, top, 0, height);
+  plaster.addColorStop(0, '#d1d0c9');
+  plaster.addColorStop(0.07, '#faf9f5');
+  plaster.addColorStop(0.78, '#edece7');
+  plaster.addColorStop(1, '#b6b9b4');
+  ctx.fillStyle = plaster;
+  ctx.fillRect(0, top, width, height - top);
+  [2, 4, 8].forEach((floors, panel) => {
+    const left = panel * 256;
+    const cols = 4 + panel;
+    const cw = 230 / cols;
+    const fh = (height - top) / floors;
+    for (let row = 0; row < floors; row++) {
+      const y = top + row * fh;
+      if (panel === 2 || (panel === 1 && row === 3)) {
+        ctx.fillStyle = '#d2d2cc';
+        ctx.fillRect(left + 8, y, 240, fh * 0.15);
+        ctx.fillStyle = '#f7f7f2';
+        ctx.fillRect(left + 8, y + fh * 0.82, 240, fh * 0.18);
+      }
+      for (let col = 0; col < cols; col++) {
+        const shade = hash2d(row * 31 + col * 5 + panel * 7);
+        const x = left + 13 + col * cw;
+        const inset = panel === 2 ? 1 : 6;
+        const door = row === floors - 1 && col === 1;
+        if (panel === 0 && row === 0 && col === 1) continue;
+        ctx.fillStyle = shade > 0.58 ? '#bfcdd2' : shade > 0.24 ? '#94acb7' : '#839ba8';
+        ctx.fillRect(x + inset, y + fh * 0.26, cw - inset * 2, fh * (door ? 0.74 : 0.48));
+        ctx.fillStyle = 'rgba(231,241,244,0.32)';
+        ctx.fillRect(x + inset, y + fh * 0.3, (cw - inset * 2) * 0.45, fh * 0.39);
+        if (panel === 2) {
+          ctx.fillStyle = 'rgba(234,235,226,0.72)';
+          ctx.fillRect(x, y + fh * 0.67, cw, fh * 0.12);
+        }
+      }
     }
-  }
+  });
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -422,18 +399,18 @@ export function createBuildingFacadeTexture(): THREE.CanvasTexture {
  * Generates perimeter LED hoarding texture for the Test match touchlines (no third-party trademarks).
  */
 export function createTouchlineHoardingTexture(): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 128;
+  const width = 2048;
+  const height = 64;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
   const panels = [
-    { bg: '#0b4f3a', fg: '#f8fafc', accent: '#d4a73a', label: 'CAPE TOWN STADIUM' },
-    { bg: '#131d27', fg: '#f8fafc', accent: '#d4a73a', label: 'RSA  v  NZL' },
-    { bg: '#0f5c43', fg: '#d4a73a', accent: '#ffffff', label: 'GREEN POINT • TEST MATCH' },
-    { bg: '#182430', fg: '#e2e8f0', accent: '#4ade80', label: 'WESTERN CAPE' },
+    { bg: '#075841', fg: '#fffdfa', accent: '#f2bd49', label: 'CAPE TOWN' },
+    { bg: '#edb53c', fg: '#133d34', accent: '#fff7db', label: 'TEST RUGBY' },
+    { bg: '#162c31', fg: '#fafaf1', accent: '#edb53c', label: 'RSA   v   NZL' },
+    { bg: '#e4efe6', fg: '#09523e', accent: '#318166', label: 'GREEN POINT' },
   ];
 
   const pw = width / panels.length;
@@ -443,25 +420,28 @@ export function createTouchlineHoardingTexture(): THREE.CanvasTexture {
     ctx.fillRect(x, 0, pw, height);
 
     ctx.fillStyle = p.accent;
-    ctx.fillRect(x, 0, pw, 10);
-    ctx.fillRect(x, height - 8, pw, 8);
-
-    ctx.fillStyle = 'rgba(255,255,255,0.08)';
-    ctx.fillRect(x, 0, 3, height);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(x + (side === 1 ? 0 : pw), 0);
+      ctx.scale(side, 1);
+      ctx.transform(1, 0, -0.42, 1, 28, 0);
+      ctx.fillRect(0, 0, 16, height);
+      ctx.fillRect(22, 0, 7, height);
+      ctx.restore();
+    }
 
     ctx.fillStyle = p.fg;
-    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.font = 'italic 900 48px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(p.label, x + pw * 0.5, height * 0.52);
+    ctx.fillText(p.label, x + pw * 0.5, height * 0.53, pw - 132);
   });
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.repeat.set(3, 1);
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   texture.needsUpdate = true;
   return texture;
 }
@@ -473,39 +453,28 @@ export function createTouchlineHoardingTexture(): THREE.CanvasTexture {
  * Values with z < shorelineZ(x) lie in the ocean or V&A harbour basins.
  */
 export function coastlineZAtX(x: number): number {
-  if (x < -1020) {
-    // Sea Point curving south-west around Three Anchor Bay
-    return -268 + Math.min(260, (-1020 - x) * 0.34);
-  }
-  if (x < -380) {
-    // Mouille Point rocky headland curve
-    const t = (x + 1020) / 640;
-    return -268 - Math.sin(t * Math.PI * 0.65) * 68;
-  }
-  if (x < 140) {
-    // North of Cape Town Stadium along Beach Road
-    const t = (x + 380) / 520;
-    return -336 + t * 18;
-  }
-  if (x < 460) {
-    // Granger Bay slight indentation
-    const t = (x - 140) / 320;
-    return -318 + Math.sin(t * Math.PI) * 58 + t * 34;
-  }
-  if (x < 820) {
-    // V&A Waterfront breakwater entrance & Victoria Basin
-    const t = (x - 460) / 360;
-    return -284 + t * 115;
-  }
-  // Harbour & Table Bay Port eastward
-  return -169 + Math.sin((x - 820) * 0.004) * 35;
+  // Continuous arcs around Three Anchor Bay, Mouille Point and Granger Bay.
+  // The same profile drives the mesh, promenade, shallow water and surf.
+  const step = THREE.MathUtils.smoothstep;
+  return (
+    -336 +
+    314 * (1 - step(x, -1880, -780)) +
+    20 * step(x, -470, 140) +
+    69 * step(x, 138, 304) -
+    32 * step(x, 304, 458) +
+    116 * step(x, 458, 865) +
+    44 * step(x, 1010, 1360) +
+    180 * step(x, 1360, 2080) +
+    3.8 * Math.sin(x * 0.023) +
+    1.3 * Math.cos(x * 0.052)
+  );
 }
 
 /**
  * Generates a high-detail 2048x2048 Google-Earth-inspired aerial texture of the Green Point precinct
  * mapped onto a 3200m x 3200m plane centered at (0, 0) covering X/Z in [-1600..+1600].
  */
-export function createGreenPointGroundTexture(): THREE.CanvasTexture {
+export function createGreenPointGroundTexture(layout: import('./green-point').GreenPointLayout): THREE.CanvasTexture {
   const size = 2048;
   const worldSpan = 3200;
   const canvas = document.createElement('canvas');
@@ -518,21 +487,13 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
   const ws = (m: number) => (m / worldSpan) * size;
 
   // Base warm coastal urban plain
-  ctx.fillStyle = '#c9cfc2';
+  ctx.fillStyle = '#a5a796';
   ctx.fillRect(0, 0, size, size);
-
-  // Subtle satellite grain over land
-  for (let i = 0; i < 6500; i++) {
-    const px = hash2d(i * 3.17 + 1.2) * size;
-    const py = hash2d(i * 5.43 + 9.7) * size;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(60,72,58,0.05)';
-    ctx.fillRect(px, py, 3 + (i % 4), 3 + ((i + 1) % 3));
-  }
 
   // Southern hillside fynbos & suburban base gradient (z > 280)
   const hillGrad = ctx.createLinearGradient(0, wz(260), 0, wz(1600));
-  hillGrad.addColorStop(0, '#bfc4b5');
-  hillGrad.addColorStop(0.28, '#8a9978');
+  hillGrad.addColorStop(0, '#8d9488');
+  hillGrad.addColorStop(0.28, '#809071');
   hillGrad.addColorStop(0.7, '#586d4c');
   hillGrad.addColorStop(1, '#495c40');
   ctx.fillStyle = hillGrad;
@@ -549,7 +510,7 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
   ctx.lineTo(wx(-340), wz(242));
   ctx.quadraticCurveTo(wx(-860), wz(242), wx(-1180), wz(170));
   ctx.closePath();
-  ctx.fillStyle = '#6d945b';
+  ctx.fillStyle = '#799357';
   ctx.fill();
   ctx.restore();
 
@@ -565,7 +526,7 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
   ];
   ctx.lineCap = 'round';
   fairways.forEach((f, idx) => {
-    ctx.strokeStyle = idx % 2 === 0 ? '#508a48' : '#5b9651';
+    ctx.strokeStyle = idx % 2 === 0 ? '#689455' : '#679254';
     ctx.lineWidth = ws(f.w);
     ctx.beginPath();
     ctx.moveTo(wx(f.x1), wz(f.z1));
@@ -573,13 +534,13 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     ctx.stroke();
 
     // Putting green bright oval
-    ctx.fillStyle = '#73b561';
+    ctx.fillStyle = '#93ac67';
     ctx.beginPath();
     ctx.ellipse(wx(f.x2), wz(f.z2), ws(16), ws(11), idx * 0.4, 0, Math.PI * 2);
     ctx.fill();
 
     // Sand bunker flanking green
-    ctx.fillStyle = '#eee8d6';
+    ctx.fillStyle = '#d2c6a9';
     ctx.beginPath();
     ctx.ellipse(wx(f.x2 + 12), wz(f.z2 + 9), ws(7), ws(4.2), idx * 0.6, 0, Math.PI * 2);
     ctx.fill();
@@ -643,7 +604,7 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
   ctx.beginPath();
   ctx.ellipse(0, 0, ws(64), ws(96), 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#b85038';
+  ctx.fillStyle = '#aa6752';
   ctx.beginPath();
   ctx.ellipse(0, 0, ws(48), ws(80), 0, 0, Math.PI * 2);
   ctx.fill();
@@ -654,14 +615,14 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     ctx.ellipse(0, 0, ws(48 * frac), ws(80 * frac), 0, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.fillStyle = '#4f8b46';
+  ctx.fillStyle = '#6a904d';
   ctx.beginPath();
   ctx.ellipse(0, 0, ws(34), ws(64), 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
   // Adjacent cricket oval & practice fields + tennis courts
-  ctx.fillStyle = '#5a944d';
+  ctx.fillStyle = '#698f54';
   ctx.beginPath();
   ctx.ellipse(wx(-485), wz(142), ws(52), ws(42), 0.12, 0, Math.PI * 2);
   ctx.fill();
@@ -670,7 +631,7 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
 
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 4; c++) {
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#a84e3d' : '#3d6f5d';
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#945f4f' : '#3d6f5d';
       ctx.fillRect(wx(-810 + c * 24), wz(128 + r * 36), ws(20), ws(30));
       ctx.strokeStyle = 'rgba(255,255,255,0.65)';
       ctx.lineWidth = 1;
@@ -678,252 +639,180 @@ export function createGreenPointGroundTexture(): THREE.CanvasTexture {
     }
   }
 
-  // Stadium outer urban plaza & darker shaded parking aprons
-  ctx.fillStyle = '#a4a29b';
-  ctx.fillRect(wx(-178), wz(-205), ws(368), ws(422));
-  ctx.fillStyle = 'rgba(66, 74, 82, 0.18)';
-  for (let px = -150; px <= 140; px += 22) {
-    ctx.fillRect(wx(px), wz(210), ws(14), ws(26));
-    ctx.fillRect(wx(px), wz(-232), ws(14), ws(22));
+  // Darker garden courts behind rows of plaster facades. The gaps are streets.
+  for (const block of layout.blocks) {
+    const { x, z, w, d, lawn } = block;
+    const variation = hash2d(x * 23 - z);
+    ctx.fillStyle = '#adafa4';
+    ctx.fillRect(wx(x - 2), wz(z - 2), ws(w + 4), ws(d + 4));
+    ctx.fillStyle = lawn ? '#718553' : variation < 0.34 ? '#9b9d8c' : '#a59f91';
+    ctx.fillRect(wx(x), wz(z), ws(w), ws(d));
+    ctx.fillStyle = variation < 0.78 ? '#728458' : '#868b68';
+    ctx.fillRect(wx(x + 6), wz(z + 21), ws(w - 12), ws(18));
   }
 
-  // V&A Waterfront / Granger Bay harbour apron concrete + landscaped plaza patches
-  ctx.fillStyle = '#aaa79f';
-  ctx.fillRect(wx(195), wz(-280), ws(1250), ws(550));
-  ctx.fillStyle = '#758b6c';
-  ctx.fillRect(wx(260), wz(-190), ws(170), ws(96));
-  ctx.fillStyle = '#8b9296';
-  ctx.fillRect(wx(470), wz(60), ws(165), ws(125));
-  ctx.fillStyle = 'rgba(240,240,235,0.22)';
-  for (let py = 72; py <= 168; py += 16) {
-    ctx.fillRect(wx(480), wz(py), ws(145), ws(2));
-  }
-
-  // V&A Waterfront recessed Victoria & Alfred Basins
-  ctx.fillStyle = '#245873';
-  ctx.fillRect(wx(690), wz(-205), ws(230), ws(245));
-  ctx.fillRect(wx(935), wz(-230), ws(215), ws(175));
-  ctx.beginPath();
-  ctx.moveTo(wx(165), wz(-308));
-  ctx.lineTo(wx(445), wz(-308));
-  ctx.lineTo(wx(465), wz(-228));
-  ctx.lineTo(wx(190), wz(-245));
-  ctx.closePath();
-  ctx.fill();
-
-  // Green Point / De Waterkant / City Bowl hillside street grid & lush dark-olive garden courtyards
-  for (let gx = -980; gx <= 1140; gx += 110) {
-    for (let gz = 278; gz <= 690; gz += 72) {
-      const h = hash2d(gx * 0.1 + gz * 0.3);
-      ctx.fillStyle = h > 0.65 ? '#6d825b' : h > 0.35 ? '#8e9686' : '#a39f95';
-      ctx.fillRect(wx(gx + 8), wz(gz + 6), ws(94), ws(60));
-      // Subtle private garden inner patch
-      if (h > 0.28) {
-        ctx.fillStyle = 'rgba(62, 86, 52, 0.35)';
-        ctx.fillRect(wx(gx + 18), wz(gz + 16), ws(42), ws(32));
-      }
+  // Stone paving around the podium, with a finer grid on each gate approach.
+  ctx.fillStyle = '#aaa497';
+  ctx.fillRect(wx(-189), wz(-218), ws(397), ws(448));
+  ctx.fillStyle = '#b8b09d';
+  ctx.fillRect(wx(-34), wz(-277), ws(68), ws(521));
+  ctx.fillRect(wx(-209), wz(-39), ws(436), ws(78));
+  for (let x = -193; x < 208; x += 6) {
+    for (let z = -222; z < 226; z += 6) {
+      if (Math.abs(x) < 134 && Math.abs(z) < 153) continue;
+      ctx.fillStyle = hash2d(x * 5.3 + z) < 0.49 ? 'rgba(72,63,47,0.06)' : 'rgba(241,230,196,0.08)';
+      ctx.fillRect(wx(x), wz(z), ws(5.6), ws(5.6));
     }
   }
-  ctx.strokeStyle = '#626a71';
-  ctx.lineWidth = ws(7);
-  for (let gx = -980; gx <= 1250; gx += 110) {
-    ctx.beginPath();
-    ctx.moveTo(wx(gx), wz(265));
-    ctx.lineTo(wx(gx + 35), wz(740));
-    ctx.stroke();
-  }
-  for (let gz = 315; gz <= 700; gz += 72) {
-    ctx.beginPath();
-    ctx.moveTo(wx(-1040), wz(gz));
-    ctx.lineTo(wx(1260), wz(gz + Math.sin(gz * 0.01) * 18));
-    ctx.stroke();
-  }
 
-  // Major real Green Point boulevards
-  const drawRoad = (
-    points: Array<[number, number]>,
-    widthM: number,
-    color = '#5c646b',
-    dashedCenter = false
-  ) => {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = ws(widthM);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+  // Granger Bay gardens and planted paths from the concourse to the marina.
+  ctx.fillStyle = '#a8a99e';
+  ctx.fillRect(wx(208), wz(-263), ws(1040), ws(494));
+  ctx.fillStyle = '#82965e';
+  ctx.beginPath();
+  ctx.moveTo(wx(222), wz(-52));
+  ctx.lineTo(wx(216), wz(-204));
+  ctx.quadraticCurveTo(wx(316), wz(-235), wx(423), wz(-197));
+  ctx.lineTo(wx(417), wz(-91));
+  ctx.quadraticCurveTo(wx(278), wz(-111), wx(222), wz(-52));
+  ctx.fill();
+  ctx.lineWidth = ws(4);
+  ctx.strokeStyle = '#c0bba1';
+  ctx.beginPath();
+  ctx.moveTo(wx(209), wz(-55));
+  ctx.bezierCurveTo(wx(234), wz(-179), wx(424), wz(-84), wx(411), wz(-210));
+  ctx.stroke();
+
+  const plot = (x: number, z: number, w: number, d: number, shade: string) => {
     ctx.beginPath();
-    points.forEach(([x, z], idx) => {
-      if (idx === 0) ctx.moveTo(wx(x), wz(z));
+    ctx.roundRect(wx(x), wz(z), ws(w), ws(d), ws(3));
+    ctx.fillStyle = shade;
+    ctx.fill();
+  };
+  for (const sign of [-1, 1]) {
+    for (const offset of [-153, -97, 45, 101]) {
+      plot(sign * 168 - 5, offset, 10, 48, '#788653');
+      plot(offset, sign * 190 - 6, 46, 12, '#788d5a');
+    }
+  }
+  // Follow the actual footprint rather than painting a square border.
+  ctx.beginPath();
+  ctx.moveTo(wx(-110), wz(-176));
+  for (const [x, z] of [[110, -176], [156, -130], [156, 130], [110, 176], [-110, 176], [-156, 130], [-156, -130]]) {
+    ctx.lineTo(wx(x), wz(z));
+  }
+  ctx.closePath();
+  ctx.strokeStyle = 'rgba(49,56,49,0.16)';
+  ctx.lineWidth = ws(11);
+  ctx.stroke();
+  ctx.lineWidth = ws(5);
+  ctx.stroke();
+
+  const drawRoad = (points: Array<[number, number]>, width: number, color: string, lanes = false) => {
+    ctx.save();
+    ctx.beginPath();
+    points.forEach(([x, z], index) => {
+      if (index === 0) ctx.moveTo(wx(x), wz(z));
       else ctx.lineTo(wx(x), wz(z));
     });
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#b3b3a4';
+    ctx.lineWidth = ws(width + 4);
     ctx.stroke();
-    if (dashedCenter) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.52)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([10, 10]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = ws(width);
+    ctx.stroke();
+    if (lanes) {
+      ctx.strokeStyle = 'rgba(239,235,217,0.55)';
+      ctx.lineWidth = ws(0.8);
+      ctx.setLineDash([ws(4), ws(5)]);
       ctx.stroke();
     }
     ctx.restore();
   };
 
-  const promenadePts: Array<[number, number]> = [];
-  const beachRoadPts: Array<[number, number]> = [];
-  for (let x = -1480; x <= 460; x += 60) {
-    const cz = coastlineZAtX(x);
-    promenadePts.push([x, cz + 14]);
-    beachRoadPts.push([x, cz + 38]);
+  const promenade: Array<[number, number]> = [];
+  const beachRoad: Array<[number, number]> = [];
+  for (let x = -1490; x <= 149; x += 14) {
+    const coast = coastlineZAtX(x);
+    promenade.push([x, coast + 12]);
+    beachRoad.push([x, coast + 38]);
   }
-  drawRoad(promenadePts, 20, '#d8d2c4');
-  drawRoad(beachRoadPts, 22, '#5c646b', true);
+  drawRoad(promenade, 11, '#cec9b7');
+  drawRoad([...beachRoad, [200, -210], [410, -215], [572, -148]], 14, '#7e8586', true);
 
-  drawRoad(
-    [
-      [-1250, 222],
-      [-550, 245],
-      [180, 258],
-      [780, 250],
-      [1350, 225],
-    ],
-    28,
-    '#525a62',
-    true
-  );
-  drawRoad(
-    [
-      [-1150, 225],
-      [-550, 245],
-      [180, 258],
-      [780, 250],
-      [1250, 229],
-    ],
-    4.5,
-    '#5e8750'
-  );
+  const boulevard: Array<[number, number]> = [[-1250, 222], [-550, 245], [180, 258], [780, 250], [1350, 225]];
+  drawRoad(boulevard, 23, '#777e81', true);
+  drawRoad(boulevard, 2, '#788955');
+  drawRoad([[-1050, 327], [-320, 332], [420, 330], [1220, 326]], 12, '#858c8c', true);
+  drawRoad([[199, -214], [205, -40], [216, 195], [226, 333]], 14, '#7a8283', true);
+  drawRoad([[216, 195], [410, 120], [620, 40], [687, 17]], 14, '#7e8483', true);
+  drawRoad([[-214, -280], [-202, -60], [-196, 165], [-145, 246]], 11, '#7c8281', true);
+  drawRoad([[-185, 187], [-40, 221], [145, 221], [216, 195]], 10, '#828884', true);
+  drawRoad([[186, 40], [198, 122], [216, 195], [395, 250], [620, 332]], 10, '#ac9180');
 
-  drawRoad(
-    [
-      [-1050, 326],
-      [-320, 336],
-      [420, 332],
-      [1220, 305],
-    ],
-    18,
-    '#666e75',
-    true
-  );
-
-  drawRoad(
-    [
-      [196, -260],
-      [204, -40],
-      [216, 195],
-      [226, 332],
-    ],
-    18,
-    '#5c646b',
-    true
-  );
-  drawRoad(
-    [
-      [216, 195],
-      [410, 120],
-      [620, 40],
-      [820, -25],
-    ],
-    18,
-    '#5f676e',
-    true
-  );
-
-  drawRoad(
-    [
-      [-210, -280],
-      [-188, -60],
-      [-182, 165],
-      [-145, 246],
-    ],
-    14,
-    '#697178'
-  );
-  drawRoad(
-    [
-      [-182, 185],
-      [-40, 206],
-      [145, 206],
-      [216, 195],
-    ],
-    14,
-    '#697178'
-  );
-
-  // Muted warm brick-stone Fan Walk promenade with subtle curblines joining Somerset Rd plaza square at (620,332)
-  drawRoad(
-    [
-      [186, 40],
-      [198, 122],
-      [216, 195],
-      [395, 250],
-      [620, 332],
-    ],
-    14,
-    '#cfc8bc'
-  );
-  drawRoad(
-    [
-      [186, 40],
-      [198, 122],
-      [216, 195],
-      [395, 250],
-      [620, 332],
-    ],
-    10,
-    '#a98875'
-  );
-  // De Waterkant pedestrian plaza square anchored seamlessly onto Somerset Rd
-  ctx.fillStyle = '#bfb7aa';
-  ctx.fillRect(wx(590), wz(310), ws(60), ws(44));
-  ctx.fillStyle = '#6c875c';
-  ctx.fillRect(wx(608), wz(322), ws(24), ws(20));
-
-  // Signature Green Point double traffic circle at (+216, +195)
-  ctx.fillStyle = '#525a62';
+  // A landscaped traffic circle and small crossings around each gate.
   ctx.beginPath();
-  ctx.arc(wx(216), wz(195), ws(34), 0, Math.PI * 2);
+  ctx.arc(wx(216), wz(195), ws(25), 0, Math.PI * 2);
+  ctx.fillStyle = '#778182';
   ctx.fill();
-  ctx.fillStyle = '#5f8750';
   ctx.beginPath();
-  ctx.arc(wx(216), wz(195), ws(16), 0, Math.PI * 2);
+  ctx.arc(wx(216), wz(195), ws(14), 0, Math.PI * 2);
+  ctx.lineWidth = ws(3);
+  ctx.strokeStyle = '#c7bca2';
+  ctx.stroke();
+  ctx.fillStyle = '#788c56';
   ctx.fill();
-
-  // Rocky shoreline reef, sand & breaking white Atlantic surf foam along curved coast
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(size, 0);
-  for (let x = worldSpan * 0.5; x >= -worldSpan * 0.5; x -= 32) {
-    ctx.lineTo(wx(x), wz(coastlineZAtX(x)));
-  }
-  ctx.closePath();
-  ctx.fillStyle = '#1f5474';
-  ctx.fill();
-
-  // Rocky tidal ledge & white foam bands
-  const drawCoastLine = (offsetZ: number, widthM: number, color: string) => {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = ws(widthM);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (let x = -1580; x <= 620; x += 28) {
-      const z = coastlineZAtX(x) + offsetZ + Math.sin(x * 0.03) * 3;
-      if (x === -1580) ctx.moveTo(wx(x), wz(z));
-      else ctx.lineTo(wx(x), wz(z));
+  ctx.fillStyle = 'rgba(246,241,216,0.64)';
+  for (const sign of [-1, 1]) {
+    for (let i = -5; i <= 5; i++) {
+      ctx.fillRect(wx(sign === -1 ? -201 : 201), wz(i * 2.2), ws(10), ws(1.1));
+      ctx.fillRect(wx(i * 2.2), wz(sign === -1 ? -282 : 217), ws(1.1), ws(9));
     }
-    ctx.stroke();
-  };
-  drawCoastLine(-2, 18, '#535859'); // dark granite boulders along Mouille Point
-  drawCoastLine(-16, 12, 'rgba(236, 246, 252, 0.85)'); // breaking white surf
-  drawCoastLine(-34, 8, 'rgba(220, 242, 250, 0.45)'); // outer swell foam
-  ctx.restore();
+  }
+
+  // Soft ground shadows on the side opposite the northwest sun. Distant city
+  // blocks are outside the real-time shadow camera, so shade them here once.
+  for (const b of [...layout.mouilleBuildings, ...layout.waterfrontBuildings, ...layout.hillsideBuildings]) {
+    ctx.save();
+    ctx.translate(wx(b.x), wz(b.z));
+    ctx.rotate(-b.rotY);
+    ctx.fillStyle = 'rgba(84,80,69,0.14)';
+    ctx.fillRect(ws(-b.w / 2 - 3), ws(-b.d / 2 - 3), ws(b.w + 6), ws(b.d + 6));
+    ctx.fillStyle = 'rgba(32,47,55,0.26)';
+    ctx.fillRect(ws(-b.w / 2 + b.h * 0.47), ws(-b.d / 2 + b.h * 0.43), ws(b.w), ws(b.d));
+    ctx.restore();
+  }
+  for (const t of layout.treePositions.roundTrees) {
+    const w = t.width * t.scale;
+    const rise = t.scale * t.height;
+    ctx.beginPath();
+    ctx.ellipse(wx(t.x), wz(t.z), ws(w * 5), ws(w * 4), 0.72, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(41,66,42,0.21)';
+    ctx.fill();
+    if (Math.abs(t.x) > 245 || Math.abs(t.z) > 245) {
+      ctx.beginPath();
+      ctx.ellipse(wx(t.x + 4 * rise), wz(t.z + 3.6 * rise), ws(w * 4.8), ws(w * 3.7), 0.74, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(31,51,50,0.32)';
+      ctx.fill();
+    }
+  }
+
+  // Exposed tidal ledge. Offshore foam is drawn by the water, not under it.
+  for (let x = -1500; x < 153; x += 2.7) {
+    const radius = 2.4 + hash2d(x) * 4.1;
+    ctx.fillStyle = hash2d(x * 7.7) > 0.5 ? '#787971' : '#676c65';
+    ctx.beginPath();
+    ctx.ellipse(wx(x), wz(coastlineZAtX(x) + 1), ws(radius), ws(radius * 0.81), x, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 18000; i++) {
+    const px = wx(-1250 + hash2d(i * 3.17 + 1.2) * 2510);
+    const pz = wz(-317 + hash2d(i * 5.43 + 9.7) * 1190);
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.048)' : 'rgba(32,53,42,0.066)';
+    ctx.fillRect(px, pz, 1 + (i % 4), 1 + ((i + 1) % 3));
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -941,48 +830,32 @@ export function drawScoreboardCanvas(
   height: number,
   clockText: string
 ): void {
-  ctx.fillStyle = '#0e141b';
+  ctx.fillStyle = '#101d22';
   ctx.fillRect(0, 0, width, height);
-
-  ctx.fillStyle = '#d4a73a';
+  ctx.fillStyle = '#046046';
+  ctx.fillRect(0, 0, width * 0.326, height);
+  ctx.fillStyle = '#242c35';
+  ctx.fillRect(width * 0.674, 0, width * 0.326, height);
+  ctx.fillStyle = '#efb640';
   ctx.fillRect(0, 0, width, 6);
-
-  ctx.fillStyle = '#0b4f3a';
-  ctx.fillRect(16, 26, width * 0.36, height - 68);
-
-  ctx.fillStyle = '#1f252c';
-  ctx.fillRect(width - 16 - width * 0.36, 26, width * 0.36, height - 68);
-
-  ctx.fillStyle = '#161f29';
-  ctx.fillRect(width * 0.39, 34, width * 0.22, height - 84);
-
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-
-  ctx.fillStyle = '#d4a73a';
-  ctx.font = '700 30px system-ui, sans-serif';
-  ctx.fillText('RSA', width * 0.14, height * 0.42);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 58px system-ui, sans-serif';
-  ctx.fillText('24', width * 0.3, height * 0.44);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '800 58px system-ui, sans-serif';
-  ctx.fillText('19', width * 0.7, height * 0.44);
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '700 30px system-ui, sans-serif';
-  ctx.fillText('NZL', width * 0.86, height * 0.42);
-
-  ctx.fillStyle = '#4ade80';
-  ctx.font = '700 28px monospace';
-  ctx.fillText(clockText, width * 0.5, height * 0.4);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.fillText('2ND HALF', width * 0.5, height * 0.62);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText('CAPE TOWN STADIUM  •  GREEN POINT', width * 0.5, height - 20);
+  ctx.font = '800 46px system-ui, sans-serif';
+  ctx.fillStyle = '#ffce57';
+  ctx.fillText('RSA', width * 0.163, height * 0.24);
+  ctx.fillStyle = '#eaf0f4';
+  ctx.fillText('NZL', width * 0.837, height * 0.24);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 101px system-ui, sans-serif';
+  ctx.fillText('24', width * 0.163, height * 0.676);
+  ctx.fillText('19', width * 0.837, height * 0.676);
+  ctx.font = '700 49px monospace';
+  ctx.fillText(clockText, width * 0.5, height * 0.533);
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillStyle = '#f9c952';
+  ctx.fillText('2ND HALF', width * 0.5, height * 0.226);
+  ctx.fillStyle = '#a8cdc0';
+  ctx.fillText('CAPE TOWN', width * 0.5, height * 0.811);
 }
 
 export function createScoreboardTexture(clockText = '64:12'): {

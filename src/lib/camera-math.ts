@@ -10,8 +10,8 @@ export interface CameraPose {
 
 // Keep the skyline above the saddle roof. The landing lens is 37° at 16:10.
 export const LANDING_POSE: CameraPose = {
-  position: [-235, 138, -345],
-  target: [6, 39, -4],
+  position: [-120, 125, -378],
+  target: [3, 51, -3],
   fov: 37,
 };
 
@@ -36,8 +36,12 @@ export function getLandingPose(aspect: number): CameraPose {
   // A higher vantage shows more of the roof in portrait.
   const portrait = MathUtils.smoothstep(1 - aspect, 0, 0.55);
   const pose: CameraPose = {
-    position: [-235, 138 + 65 * portrait, -345],
-    target: [6, 39 - 31 * portrait, -4],
+    position: [
+      MathUtils.lerp(LANDING_POSE.position[0], -235, portrait),
+      MathUtils.lerp(LANDING_POSE.position[1], 203, portrait),
+      MathUtils.lerp(LANDING_POSE.position[2], -345, portrait),
+    ],
+    target: [3, MathUtils.lerp(LANDING_POSE.target[1], 8, portrait), -3],
     fov: LANDING_POSE.fov,
   };
   return fitLens(pose, aspect, Math.max(0.37, Math.min(0.6, aspect / 3)));
