@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TIER_SPECS, tierRowCount, type TierSpec } from './stadium-data';
+import { AISLE_GAP_DEG, TIER_SPECS, tierRowCount, type TierSpec } from './stadium-data';
 import type { SeatMeta, SectionMeta } from '@/types/stadium';
 
 type Point = [number, number, number];
@@ -38,7 +38,11 @@ export function buildTierSteps(spec: TierSpec) {
       }
     };
 
-    strip(-1.1, spec.baseY - 1.9, 0.42, -1.1, spec.baseY, 0.87);
+    // The rebate and lip catch the light along the leading edge of each tier.
+    strip(-1.1, spec.baseY - 1.9, 0.19, -1.1, spec.baseY - 1.76, 0.24);
+    strip(-1.1, spec.baseY - 1.76, 0.51, -1.1, spec.baseY - 0.19, 0.66);
+    strip(-1.1, spec.baseY - 0.19, 0.23, -1.1, spec.baseY - 0.12, 0.23);
+    strip(-1.1, spec.baseY - 0.12, 0.93, -1.1, spec.baseY, 1);
     for (let r = 0; r < rows; r++) {
       const y = spec.baseY + r * spec.rise;
       if (r) strip(r - 0.5, y - spec.rise, 0.38, r - 0.5, y, 0.76);
@@ -100,4 +104,62 @@ export function buildBlockOutline(section: SectionMeta) {
   const line = new THREE.CurvePath<THREE.Vector3>();
   points.forEach((p, i) => line.add(new THREE.LineCurve3(p, points[(i + 1) % points.length])));
   return new THREE.TubeGeometry(line, 84, 0.34, 5, true);
+}
+
+/** Align a gallery bay with each block, between its landing and the next tier. */
+export function buildTierFront(tier: 0 | 1) {
+  const lower = TIER_SPECS[tier], upper = TIER_SPECS[tier + 1];
+  const bottom = lower.baseY + (lower.maxRows - 1) * lower.rise;
+  const top = upper.baseY - 1.9;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const uvs: number[] = [];
+  const segments = lower.sectionCount * 12;
+  for (let i = 0; i <= segments; i++) {
+    const angle = i * 2 * Math.PI / segments;
+    positions.push(...at(upper, angle, -1.1, bottom), ...at(upper, angle, -1.1, top));
+    const u = i / segments * lower.sectionCount;
+    uvs.push(u, 0, u, 1);
+    const n = i * 2;
+    if (i) indices.push(n - 2, n, n - 1, n - 1, n, n + 1);
+  }
+  const geometry = indexed(positions, indices);
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** Each row has a marker on the tread of both adjacent stairs. */
+export function rowPlateCorners(section: SectionMeta, row: number): Point[] {
+  const spec = TIER_SPECS[section.tier];
+  const halfGap = THREE.MathUtils.degToRad(AISLE_GAP_DEG / 2);
+  const corners: Point[] = [];
+  for (const angle of [section.startAngle - halfGap, section.endAngle + halfGap]) {
+    for (const v of [0, 1]) {
+      const y = spec.baseY + row * spec.rise + 0.06 + 0.39 * v;
+      const [x, , z] = at(spec, angle, row + (v - 0.5) * 0.46, y);
+      for (const offset of [-0.37, 0.37]) {
+        corners.push([x - Math.sin(angle) * offset, y, z + Math.cos(angle) * offset]);
+      }
+    }
+  }
+  return corners;
+}
+
+export function buildRowPlates(section: SectionMeta) {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const uvs: number[] = [];
+  for (let r = 0; r < section.rows; r++) {
+    for (const corner of rowPlateCorners(section, r)) positions.push(...corner);
+    const top = 1 - r / section.rows;
+    const bottom = 1 - (r + 1) / section.rows;
+    for (const n of [r * 8, r * 8 + 4]) {
+      uvs.push(0, bottom, 1, bottom, 0, top, 1, top);
+      indices.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+    }
+  }
+  const geometry = indexed(positions, indices);
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return geometry;
 }

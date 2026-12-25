@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as THREE from 'three';
-import { buildTierSteps } from '@/lib/seat-surfaces';
+import { buildTierSteps, buildTierFront } from '@/lib/seat-surfaces';
+import { createGalleryTexture, createSuiteTexture } from '@/lib/bowl-textures';
 import { SelectionLayer } from './SelectionLayer';
 import type { SeatMeta } from '@/types/stadium';
 import { TIER_SPECS, filterSections, getStadiumDataset, hash01, type TierSpec } from '@/lib/stadium-data';
@@ -209,37 +210,6 @@ function buildVomitoryPortalsGeometry(): { frame: THREE.BufferGeometry; throat: 
   return { frame, throat };
 }
 
-/**
- * Continuous glazed VIP hospitality suite wall behind the 200-level Club Tier.
- */
-function buildClubSuiteWallGeometry(): THREE.BufferGeometry {
-  const segs = 120;
-  const rx = 74.2;
-  const rz = 100.2;
-  const yBot = 19.2;
-  const yTop = 22.8;
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * Math.PI * 2;
-    const c = Math.cos(theta);
-    const s = Math.sin(theta);
-    positions.push(rx * c, yBot, rz * s);
-    positions.push(rx * c, yTop, rz * s);
-  }
-  for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 // Only the active block needs rolled seat edges and pedestal details.
 function buildCloseChair(folded: boolean) {
   const back = new RoundedBoxGeometry(0.62, 0.52, 0.12, 1, 0.055);
@@ -321,7 +291,10 @@ export function SeatingBowl() {
   const seatGeo = useMemo(() => buildSeatGeometry(), []);
   const aisleStairsGeo = useMemo(() => buildAisleStairsGeometry(), []);
   const vomitories = useMemo(() => buildVomitoryPortalsGeometry(), []);
-  const suiteWallGeo = useMemo(() => buildClubSuiteWallGeometry(), []);
+  const galleryWall = useMemo(() => buildTierFront(0), []);
+  const gallery = useMemo(createGalleryTexture, []);
+  const suiteWallGeo = useMemo(() => buildTierFront(1), []);
+  const suiteGlass = useMemo(createSuiteTexture, []);
   const balustradeGeo = useMemo(() => {
     const pts: THREE.Vector3[] = [];
     const tier1 = TIER_SPECS[1];
@@ -404,7 +377,10 @@ export function SeatingBowl() {
       aisleStairsGeo.dispose();
       vomitories.frame.dispose();
       vomitories.throat.dispose();
+      galleryWall.dispose();
+      gallery.dispose();
       suiteWallGeo.dispose();
+      suiteGlass.dispose();
       balustradeGeo.dispose();
       fasciaRibbonGeo.dispose();
     };
@@ -413,7 +389,10 @@ export function SeatingBowl() {
     balustradeGeo,
     fasciaRibbonGeo,
     seatGeo,
+    galleryWall,
+    gallery,
     suiteWallGeo,
+    suiteGlass,
     terraceGeos,
     vomitories,
   ]);
@@ -446,14 +425,16 @@ export function SeatingBowl() {
         <meshStandardMaterial color="#1e2730" roughness={0.96} metalness={0.04} />
       </mesh>
 
+      <mesh geometry={galleryWall} raycast={noopRaycast}>
+        <meshBasicMaterial map={gallery} toneMapped={false} />
+      </mesh>
+
       {/* 200-level VIP glazed hospitality suites behind Club Tier (1 draw call) */}
       <mesh geometry={suiteWallGeo} raycast={noopRaycast}>
         <meshStandardMaterial
-          color="#263847"
-          emissive="#f5deb3"
-          emissiveIntensity={0.08}
-          roughness={0.22}
-          metalness={0.55}
+          map={suiteGlass}
+          roughness={0.29}
+          metalness={0.17}
           side={THREE.DoubleSide}
         />
       </mesh>

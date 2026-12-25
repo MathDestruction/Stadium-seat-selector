@@ -40,9 +40,14 @@ export function createPitchFixtures() {
     }
     solid(new THREE.CylinderGeometry(0.1, 0.1, 5.6, 8).rotateZ(Math.PI / 2), white, 0, 3, line);
 
-    solid(new THREE.BoxGeometry(17.2, 6.6, 0.9), ink, 0, 30.8, end * 106.5);
-    screens.push(new THREE.PlaneGeometry(16.2, 5.8)
-      .rotateY(end === 1 ? Math.PI : 0).translate(0, 30.8, end * 106.02));
+    // Support each screen from the rear concourse, above the upper end rows.
+    const screenZ = 119;
+    for (const x of [-6, 6]) {
+      solid(new THREE.BoxGeometry(0.56, 1, 0.65), ink, x, 30.85, end * screenZ);
+    }
+    solid(new THREE.BoxGeometry(12.6, 4.6, 0.9), ink, 0, 32.97, end * screenZ);
+    screens.push(new THREE.PlaneGeometry(12, 4.2)
+      .rotateY(end === 1 ? Math.PI : 0).translate(0, 32.97, end * (screenZ - 0.48)));
 
     // Open technical benches on the west sideline.
     const z = end * 14;

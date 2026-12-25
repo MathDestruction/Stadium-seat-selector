@@ -14,13 +14,33 @@ export function groupsForMarkers(selection: SeatMeta[]) {
   return groups;
 }
 
+function runLabel(run: SeatMeta[]) {
+  const first = run[0].seatNumber;
+  return run.length === 1 ? String(first) : `${first}–${run[run.length - 1].seatNumber}`;
+}
+
+// On a phone the space between two chairs can be less than ten pixels.
+// One contiguous group can share a callout. Give split seats separate dots.
+export function selectionMarkers(seats: SeatMeta[], compact: boolean) {
+  const runs = groupsForMarkers(seats);
+  const joined = compact && runs.length === 1;
+  return (joined ? runs : runs.flat().map(s => [s])).map(run => {
+    const first = run[0], last = run[run.length - 1];
+    const pos: SeatMeta['pos'] = [
+      (first.pos[0] + last.pos[0]) / 2,
+      first.pos[1] + 0.65,
+      (first.pos[2] + last.pos[2]) / 2,
+    ];
+    return { id: first.id, label: runLabel(run), pos, joined };
+  });
+}
+
 export function describeSelection(seats: SeatMeta[]) {
   const byRow = new Map<number, string[]>();
   for (const run of groupsForMarkers(seats)) {
-    const { row, seatNumber } = run[0];
-    const range = run.length === 1 ? String(seatNumber) : `${seatNumber}–${run[run.length - 1].seatNumber}`;
+    const { row } = run[0];
     const rowLabels = byRow.get(row) ?? [];
-    rowLabels.push(range);
+    rowLabels.push(runLabel(run));
     byRow.set(row, rowLabels);
   }
   return Array.from(byRow, ([row, labels]) => {

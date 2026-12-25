@@ -9,6 +9,7 @@ import {
   createPodiumPlazaTexture,
   createRoofOuterTexture,
 } from '@/lib/procedural-textures';
+import { createConcourseTexture } from '@/lib/bowl-textures';
 import { hash01, stadiumRimHeight } from '@/lib/stadium-data';
 import type { CameraStage } from '@/types/stadium';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
@@ -403,7 +404,8 @@ function buildChamferedPodiumDeck(): THREE.BufferGeometry {
 function buildFlatRingGeometry(rxIn: number, rzIn: number, yLevel: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
-  const segs = 128;
+  const segs = SEGMENTS;
+  const uvs: number[] = [];
 
   for (let i = 0; i <= segs; i++) {
     const theta = (i / segs) * Math.PI * 2;
@@ -417,6 +419,8 @@ function buildFlatRingGeometry(rxIn: number, rzIn: number, yLevel: number): THRE
     const iz = rzIn * Math.sin(theta);
     positions.push(ox, yLevel, oz);
     positions.push(ix, yLevel, iz);
+    const u = (i / segs) * 72;
+    uvs.push(u, 1, u, 0);
   }
   for (let i = 0; i < segs; i++) {
     const a = i * 2;
@@ -425,6 +429,7 @@ function buildFlatRingGeometry(rxIn: number, rzIn: number, yLevel: number): THRE
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -545,6 +550,7 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       roofOuter: createRoofOuterTexture(),
       podiumPlaza: createPodiumPlazaTexture(),
       gateSigns: createGateSignsTexture(),
+      concourse: createConcourseTexture(),
     }),
     []
   );
@@ -587,6 +593,7 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
       textures.roofOuter.dispose();
       textures.podiumPlaza.dispose();
       textures.gateSigns.dispose();
+      textures.concourse.dispose();
       Object.values(geometries).forEach((g) => g.dispose());
     };
   }, [geometries, textures]);
@@ -668,10 +675,10 @@ export function StadiumShell({ variant = 'procedural' }: StadiumShellProps) {
 
       {/* Internal concourse slab rings sealing gaps cleanly between tiers and flared facade */}
       <mesh geometry={geometries.upperConcourse} receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#8f99a3" roughness={0.9} side={THREE.DoubleSide} />
+        <meshStandardMaterial map={textures.concourse} roughness={0.9} side={THREE.DoubleSide} />
       </mesh>
       <mesh geometry={geometries.midConcourse} receiveShadow raycast={passThroughRaycast}>
-        <meshStandardMaterial color="#8f9aa5" roughness={0.88} side={THREE.DoubleSide} />
+        <meshStandardMaterial map={textures.concourse} roughness={0.88} side={THREE.DoubleSide} />
       </mesh>
       <mesh geometry={geometries.lowerApron} receiveShadow raycast={passThroughRaycast}>
         <meshStandardMaterial color="#3c4f44" roughness={0.92} side={THREE.DoubleSide} />

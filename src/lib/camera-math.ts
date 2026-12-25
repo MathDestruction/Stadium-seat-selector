@@ -1,6 +1,7 @@
 import { MathUtils, Vector3 } from 'three';
+import { rowPlateCorners } from './seat-surfaces';
 import { getStadiumDataset } from './stadium-data';
-import type { SeatMeta, SectionMeta } from '@/types/stadium';
+import type { CameraStage, SeatMeta, SectionMeta } from '@/types/stadium';
 
 export interface CameraPose {
   position: [number, number, number];
@@ -23,6 +24,14 @@ export const EXPLORE_POSE: CameraPose = {
 
 export const ZOOM_EXPLORE_THRESHOLD = 245;
 export const ZOOM_LANDING_THRESHOLD = 280;
+
+// A drag can interrupt a flight on either side of the zoom thresholds. Only
+// switch stages when the user moves toward the destination, ignoring roundoff.
+export function zoomDestination(stage: CameraStage, before: number, after: number) {
+  if (stage === 'landing' && after < ZOOM_EXPLORE_THRESHOLD && after < before - 0.001) return 'explore';
+  if (stage === 'explore' && after > ZOOM_LANDING_THRESHOLD && after > before + 0.001) return 'landing';
+  return null;
+}
 
 // Constrain the horizontal field as screens narrow, without changing the
 // orbit radius (it controls switching between the two stadium stages).
@@ -93,7 +102,18 @@ export function getSectionFocusPose(section: SectionMeta, aspect = 1.6): CameraP
     }
   }
   const widthFraction = MathUtils.lerp(0.84, 0.6, MathUtils.smoothstep(aspect, 0.65, 1.55));
-  const horizontal = Math.max((rightmost - left) / (2 * widthFraction), -left / 0.9, rightmost / 0.9);
+  // The stair edges are straight. Their projected extrema are at the top and
+  // bottom, including when a short phone screen is framing a tall block.
+  let aisle = 0;
+  for (const row of [0, section.rows - 1]) {
+    for (const corner of rowPlateCorners(section, row)) {
+      relative.set(...corner).sub(position);
+      aisle = Math.max(aisle, Math.abs(relative.dot(right) / relative.dot(forward)));
+    }
+  }
+  const horizontal = Math.max(
+    (rightmost - left) / (2 * widthFraction), -left / 0.9, rightmost / 0.9, aisle / 0.968
+  );
   const tangent = Math.max(horizontal / Math.max(0.1, aspect), vertical / 0.61);
   return {
     position: position.toArray(),
@@ -154,7 +174,6 @@ export function evaluateFlight(
   const position = evalFlightArc(from.position, to.position, t, lift);
   const u = easeInOutCubic(t);
   const fov = MathUtils.lerp(from.fov, to.fov, u);
-  if (!turn) return {position, target: evalFlightArc(from.target, to.target, t, 0), fov};
 
   const a = new Vector3(...from.target).sub(new Vector3(...from.position));
   const b = new Vector3(...to.target).sub(new Vector3(...to.position));
@@ -162,14 +181,15 @@ export function evaluateFlight(
   const change = Math.atan2(b.x, b.z) - yawA;
   const pan = MathUtils.smoothstep(t, 0, 1);
   const yaw = yawA + Math.atan2(Math.sin(change), Math.cos(change)) * pan;
-  const distance = MathUtils.lerp(Math.hypot(a.x, a.z), Math.hypot(b.x, b.z), pan);
-  return {
-    position,
-    target: [
-      position[0] + Math.sin(yaw) * distance,
-      position[1] + MathUtils.lerp(a.y, b.y, pan),
-      position[2] + Math.cos(yaw) * distance,
-    ],
-    fov,
-  };
+  const target = evalFlightArc(from.target, to.target, t, 0);
+  // For overhead moves keep the target near the bowl, but never cross the
+  // optical axis. Facing straight down would flip the horizon in a single frame.
+  const distance = turn
+    ? MathUtils.lerp(Math.hypot(a.x, a.z), Math.hypot(b.x, b.z), pan)
+    : Math.max(Math.hypot(target[0] - position[0], target[2] - position[2]),
+        Math.abs(target[1] - position[1]) * 0.18);
+  target[0] = position[0] + Math.sin(yaw) * distance;
+  target[2] = position[2] + Math.cos(yaw) * distance;
+  if (turn) target[1] = position[1] + MathUtils.lerp(a.y, b.y, pan);
+  return { position, target, fov };
 }

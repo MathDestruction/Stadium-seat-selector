@@ -3,7 +3,7 @@ import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { getSectionFocusPose } from '@/lib/camera-math';
 import { getStadiumDataset, TIER_SPECS } from '@/lib/stadium-data';
 import { groupsForMarkers } from '@/lib/seat-labels';
-import { buildPickSurface, buildTierSteps } from '@/lib/seat-surfaces';
+import { buildPickSurface, buildRowPlates, buildTierFront, buildTierSteps } from '@/lib/seat-surfaces';
 
 const { sections, seatsBySection } = getStadiumDataset();
 const club = sections[28];
@@ -59,5 +59,41 @@ describe('visible, continuous targets', () => {
     const selection = [chairs[4], chairs[0], chairs[1], chairs[club.seatsPerRow]];
     expect(groupsForMarkers(selection).map(group => group.map(s => s.seatNumber))).toEqual([[1, 2], [5], [1]]);
     expect(selection[0].seatNumber).toBe(5);
+  });
+});
+
+describe('orientation within the bowl', () => {
+  it('fills both concourse gaps between each top landing and the fascia above', () => {
+    for (const tier of [0, 1] as const) {
+      const front = buildTierFront(tier);
+      const lower = TIER_SPECS[tier];
+      const upper = TIER_SPECS[tier + 1];
+      front.computeBoundingBox();
+      expect(front.boundingBox!.min.y).toBeCloseTo(lower.baseY + (lower.maxRows - 1) * lower.rise, 2);
+      expect(front.boundingBox!.max.y).toBeCloseTo(upper.baseY - 1.9, 2);
+      expect(front.attributes.uv.getX(front.attributes.uv.count - 1)).toBe(lower.sectionCount);
+      front.dispose();
+    }
+  });
+
+  it('numbers both aisles for every visible row without covering a seat', () => {
+    for (const section of sections) {
+      const geometry = buildRowPlates(section);
+      const positions = geometry.attributes.position;
+      expect(positions.count).toBe(2 * section.rows * 4);
+      const seats = seatsBySection.get(section.id)!;
+      for (let r = 0; r < section.rows; r++) {
+        for (const side of [0, 1]) {
+          const seat = seats[r * section.seatsPerRow + (side ? section.seatsPerRow - 1 : 0)];
+          const i = (r * 2 + side) * 4;
+          const center = new Vector3().fromBufferAttribute(positions, i)
+            .lerp(new Vector3().fromBufferAttribute(positions, i + 3), 0.5);
+          expect(Math.hypot(center.x - seat.pos[0], center.z - seat.pos[2])).toBeGreaterThan(0.76);
+          expect(center.y).toBeGreaterThan(seat.pos[1]);
+          expect(center.y).toBeLessThan(seat.pos[1] + 0.5);
+        }
+      }
+      geometry.dispose();
+    }
   });
 });

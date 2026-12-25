@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { createPitchFixtures } from '@/lib/rugby-geometry';
 import { advanceRoofOpacity, buildShellGeometry, roofBeamMatrix } from '@/components/canvas/StadiumShell';
 
 describe('roof cutaway', () => {
@@ -78,6 +79,27 @@ describe('architectural clearances', () => {
       expect(shade).toBeGreaterThan(6.5);
       expect(shade).toBeLessThan(6.6);
     }
+  });
+
+  it('clears both scoreboard housings below the actual roof surface and radial beams', () => {
+    const fixtures = createPitchFixtures();
+    const { position } = fixtures.frame.attributes;
+    const down = new THREE.Vector3(0, -1, 0);
+    for (const end of [-1, 1]) {
+      const housing = new THREE.Box3();
+      for (let i = 0; i < position.count; i++) {
+        const point = new THREE.Vector3().fromBufferAttribute(position, i);
+        if (end * point.z > 110) housing.expandByPoint(point);
+      }
+      const beam = shell.trussGeo.clone().applyMatrix4(roofBeamMatrix(end > 0 ? 18 : 54));
+      const start = new THREE.Vector3(0, 50, end > 0 ? housing.min.z : housing.max.z);
+      const surface = firstHit(shell.roofOuter, start, down);
+      const underside = firstHit(beam, new THREE.Vector3(start.x, 25, start.z), down.clone().negate());
+      expect(housing.max.y).toBeLessThan(surface.point.y - 0.5);
+      expect(housing.max.y).toBeLessThan(underside.point.y - 0.1);
+      beam.dispose();
+    }
+    Object.values(fixtures).forEach(geometry => geometry.dispose());
   });
 
   it('keeps the steel below the glass on both halves of the saddle', () => {

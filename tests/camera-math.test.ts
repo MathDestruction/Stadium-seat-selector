@@ -8,11 +8,13 @@ import {
   evalFlightArc,
   evaluateFlight,
   getLandingPose,
+  zoomDestination,
   getExplorePose,
   type CameraPose,
   getSeatedPovPose,
   getSectionFocusPose,
 } from '@/lib/camera-math';
+import { buildRowPlates } from '@/lib/seat-surfaces';
 import { getStadiumDataset, stadiumRimHeight } from '@/lib/stadium-data';
 
 describe('camera-math', () => {
@@ -128,6 +130,19 @@ describe('framing the stadium', () => {
     }
   });
 
+  it('keeps the row numbers on both sides on a phone screen', () => {
+    const aspect = 390 / 844;
+    for (const section of dataset.sections) {
+      const geometry = buildRowPlates(section);
+      const { position } = geometry.attributes;
+      const points = Array.from({ length: position.count }, (_, i) =>
+        new Vector3().fromBufferAttribute(position, i).toArray());
+      const b = frameBounds(getSectionFocusPose(section, aspect), aspect, points);
+      expect(b.x, section.code).toBeLessThan(0.985);
+      geometry.dispose();
+    }
+  });
+
   it('sweeps around at eye level instead of looking straight down on the way to the seat', () => {
     const from = getSectionFocusPose(club);
     const to = getSeatedPovPose(dataset.seatsBySection.get(club.id)![0]);
@@ -144,4 +159,36 @@ describe('framing the stadium', () => {
       }
     }
   });
+});
+
+it('keeps an even pan to and from near-side blocks, including opposite headings', () => {
+  for (const aspect of [1.6, 390 / 844]) {
+    const bowl = getExplorePose(aspect);
+    for (const section of dataset.sections) {
+      const close = getSectionFocusPose(section, aspect);
+      for (const [a, b] of [[bowl, close], [close, bowl]]) {
+        let last = 0, maxTurn = 0, steepest = 0;
+        for (let i = 0; i <= 90; i++) {
+          const pose = evaluateFlight(a, b, i / 90, 12, false);
+          const look = new Vector3(...pose.target).sub(new Vector3(...pose.position)).normalize();
+          const yaw = Math.atan2(look.x, look.z);
+          if (i) maxTurn = Math.max(maxTurn, Math.abs(Math.atan2(Math.sin(yaw - last), Math.cos(yaw - last))));
+          last = yaw;
+          steepest = Math.max(steepest, Math.abs(look.y));
+        }
+        expect(maxTurn, section.code).toBeLessThan(Math.PI / 30);
+        expect(steepest, section.code).toBeLessThan(Math.sin(82 * Math.PI / 180));
+      }
+    }
+  }
+});
+
+it('only crosses between the aerial and bowl in the direction of a deliberate zoom', () => {
+  expect(zoomDestination('landing', 251, 241)).toBe('explore');
+  expect(zoomDestination('explore', 276, 289)).toBe('landing');
+  // Taking over an unfinished flight with a pan should leave its stage intact.
+  expect(zoomDestination('explore', 354, 354.00001)).toBeNull();
+  expect(zoomDestination('landing', 218, 230)).toBeNull();
+  expect(zoomDestination('explore', 342, 323)).toBeNull();
+  expect(zoomDestination('section', 32, 31)).toBeNull();
 });

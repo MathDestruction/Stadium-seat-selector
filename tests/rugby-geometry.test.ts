@@ -1,6 +1,7 @@
 import { Box3, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { createPitchFixtures, createRugbyFigures } from '@/lib/rugby-geometry';
+import { getStadiumDataset, stadiumRimHeight } from '@/lib/stadium-data';
 import { createRugbyFrame, sampleRugbyPhase } from '@/lib/rugby-match';
 
 describe('match models', () => {
@@ -26,6 +27,17 @@ describe('match models', () => {
     }
     material.dispose();
     Object.values(fixtures).forEach((geometry) => geometry.dispose());
+  });
+
+  it('locates both scoreboards behind the last row and below the low saddle', () => {
+    const fixtures = createPitchFixtures();
+    const { position } = fixtures.screens.attributes;
+    const end = Math.max(...getStadiumDataset().seats.map(seat => Math.abs(seat.pos[2])));
+    for (let i = 0; i < position.count; i++) {
+      expect(Math.abs(position.getZ(i))).toBeGreaterThan(end + 0.5);
+      expect(position.getY(i)).toBeLessThan(stadiumRimHeight(Math.PI / 2));
+    }
+    Object.values(fixtures).forEach(geometry => geometry.dispose());
   });
 
   it('keeps the animated bodies grounded and within human scale throughout a pass', () => {

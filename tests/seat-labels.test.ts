@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { describeSelection, tooltipPosition } from '@/lib/seat-labels';
+import { describeSelection, selectionMarkers, tooltipPosition } from '@/lib/seat-labels';
 import { getStadiumDataset } from '@/lib/stadium-data';
 
 const club = getStadiumDataset().seatsBySection.get(29)!;
@@ -25,4 +25,15 @@ it('keeps the entire tip in the viewport without covering the cursor', () => {
       }
     }
   }
+});
+
+it('uses one readable range for a tight group on small screens without joining split rows', () => {
+  const pair = [club[16], club[15]];
+  expect(selectionMarkers(pair, false).map(m => m.label)).toEqual(['16', '17']);
+  const [joined] = selectionMarkers(pair, true);
+  expect(joined.label).toBe('16–17');
+  expect(joined.pos[0]).toBeCloseTo((club[16].pos[0] + club[15].pos[0]) / 2);
+  const length = club.filter(seat => seat.row === 1).length;
+  const split = selectionMarkers([...pair, club[length + 15]], true);
+  expect(split.map(m => m.label)).toEqual(['16', '17', '16']);
 });

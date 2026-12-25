@@ -8,8 +8,7 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
   getExplorePose,
   getLandingPose,
-  ZOOM_EXPLORE_THRESHOLD,
-  ZOOM_LANDING_THRESHOLD,
+  zoomDestination,
   evaluateFlight,
   getSeatedPovPose,
   getSectionFocusPose,
@@ -61,6 +60,7 @@ export function CameraRig() {
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const flightRef = useRef<ActiveFlight | null>(null);
   const prevKeyRef = useRef('');
+  const manualRadius = useRef<number | null>(null);
   const seatedDragRef = useRef<{ active: boolean; x: number; y: number }>({
     active: false,
     x: 0,
@@ -89,6 +89,15 @@ export function CameraRig() {
   const moveTo = useCallback((to: CameraPose, duration: number, arcLift: number, turn = false) => {
     const controls = controlsRef.current;
     invalidate();
+    if (duration === 0 && manualRadius.current !== null) {
+      // Keep a visitor's orbit and pan when a browser toolbar or resize changes
+      // the viewport. Only refit the lens to the new aspect ratio.
+      const lens = camera as THREE.PerspectiveCamera;
+      lens.fov = to.fov;
+      lens.updateProjectionMatrix();
+      return;
+    }
+    manualRadius.current = null;
     const from: CameraPose = {
       position: camera.position.toArray(),
       target: controls?.target.toArray() ?? [...transientScene.camTarget],
@@ -264,6 +273,7 @@ export function CameraRig() {
 
     if (transientScene.zoomCommand !== 0 && state.stage !== 'seated' && controls) {
       const dir = new THREE.Vector3().subVectors(camera.position, controls.target);
+      manualRadius.current = dir.length();
       const factor = transientScene.zoomCommand > 0 ? 0.82 : 1.22;
       const newLen = THREE.MathUtils.clamp(dir.length() * factor, 55, 520);
       dir.setLength(newLen);
@@ -310,18 +320,17 @@ export function CameraRig() {
           persp.updateProjectionMatrix();
         }
       }
-    } else if (controls) {
+    } else if (controls && manualRadius.current !== null) {
       const dist = camera.position.distanceTo(controls.target);
-      if (state.stage === 'landing' && dist < ZOOM_EXPLORE_THRESHOLD) {
-        queueMicrotask(state.enterExplore);
-      } else if (state.stage === 'explore' && dist > ZOOM_LANDING_THRESHOLD) {
-        queueMicrotask(state.returnToLanding);
-      }
+      const next = zoomDestination(state.stage, manualRadius.current, dist);
+      manualRadius.current = dist;
+      if (next === 'explore') queueMicrotask(state.enterExplore);
+      if (next === 'landing') queueMicrotask(state.returnToLanding);
     }
 
-    transientScene.camPos = [camera.position.x, camera.position.y, camera.position.z];
+    camera.position.toArray(transientScene.camPos);
     if (controls) {
-      transientScene.camTarget = [controls.target.x, controls.target.y, controls.target.z];
+      controls.target.toArray(transientScene.camTarget);
     }
     transientScene.camAzimuth = Math.atan2(camera.position.z, camera.position.x);
     transientScene.camRadius = Math.hypot(camera.position.x, camera.position.z);
@@ -344,10 +353,10 @@ export function CameraRig() {
       minPolarAngle={0.22}
       maxPolarAngle={maxPolarAngle}
       onStart={() => {
-        // Let user interrupt any flight cleanly on drag
-        if (flightRef.current && useStadiumStore.getState().stage !== 'seated') {
-          flightRef.current = null;
-        }
+        const controls = controlsRef.current;
+        if (!controls || useStadiumStore.getState().stage === 'seated') return;
+        flightRef.current = null;
+        manualRadius.current = camera.position.distanceTo(controls.target);
       }}
     />
   );

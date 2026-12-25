@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { type ThreeEvent, useThree } from '@react-three/fiber';
+import { type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { selectionMarkers } from '@/lib/seat-labels';
 import { findContiguousBlock } from '@/lib/seat-selection';
-import { buildBlockOutline, buildPickSurface } from '@/lib/seat-surfaces';
+import { createRowTexture } from '@/lib/bowl-textures';
+import { buildBlockOutline, buildPickSurface, buildRowPlates } from '@/lib/seat-surfaces';
 import { getStadiumDataset } from '@/lib/stadium-data';
 import { useStadiumStore } from '@/stores/stadium-store';
-import type { SeatMeta, SectionMeta } from '@/types/stadium';
+import type { SectionMeta } from '@/types/stadium';
 
 const palette = ['#287d9a', '#214b67', '#5099ad'].map(c => new THREE.Color(c));
 const gold = new THREE.Color('#ffc44c');
@@ -24,33 +26,63 @@ function BlockBorder({ section }: { section: SectionMeta }) {
   );
 }
 
-function SeatPin({ seat }: { seat: SeatMeta }) {
+function RowPlates({ section }: { section: SectionMeta }) {
+  const geometry = useMemo(() => buildRowPlates(section), [section]);
+  const texture = useMemo(() => createRowTexture(section.rows), [section.rows]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => texture.dispose(), [texture]);
+  return (
+    <mesh geometry={geometry} raycast={pointerThrough}>
+      <meshBasicMaterial map={texture} alphaTest={0.5} toneMapped={false} />
+    </mesh>
+  );
+}
+
+function SeatPin({ label, pos, joined }: ReturnType<typeof selectionMarkers>[number]) {
+  const sprite = useRef<THREE.Sprite>(null);
   const texture = useMemo(() => {
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 96;
+    canvas.width = Math.max(96, label.length * 28 + 48);
+    canvas.height = joined ? 128 : 96;
     const ctx = canvas.getContext('2d')!;
-    ctx.beginPath();
-    ctx.arc(48, 48, 42, 0, Math.PI * 2);
+    const mid = canvas.width / 2;
     ctx.fillStyle = '#064635';
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
+    ctx.strokeStyle = '#fff';
     ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(6, 6, canvas.width - 12, 84, 42);
+    ctx.fill();
     ctx.stroke();
+    if (joined) {
+      ctx.beginPath();
+      ctx.moveTo(mid - 17, 89);
+      ctx.lineTo(mid, 118);
+      ctx.lineTo(mid + 17, 89);
+      ctx.stroke();
+      ctx.fill();
+    }
     ctx.font = 'bold 48px sans-serif';
-    ctx.fillStyle = 'white';
+    ctx.fillStyle = '#fff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(seat.seatNumber), 48, 50);
-    const label = new THREE.CanvasTexture(canvas);
-    label.colorSpace = THREE.SRGBColorSpace;
-    return label;
-  }, [seat.seatNumber]);
+    ctx.fillText(label, mid, 50);
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    return map;
+  }, [label, joined]);
   useEffect(() => () => texture.dispose(), [texture]);
 
-  const [x, y, z] = seat.pos;
+  useFrame(({ camera, size }) => {
+    if (!joined || !sprite.current) return;
+    // The compact marker should maintain 12px type even as the lens changes.
+    const unit = 0.5 / (camera.projectionMatrix.elements[5] * size.height);
+    sprite.current.scale.set(texture.image.width * unit, texture.image.height * unit, 1);
+  });
+
   return (
-    <sprite position={[x, y + 0.65, z]} scale={0.83} renderOrder={5} raycast={pointerThrough}>
-      <spriteMaterial map={texture} toneMapped={false} depthTest={false} depthWrite={false} />
+    <sprite ref={sprite} position={pos} center={[0.5, joined ? 0 : 0.5]} scale={0.83}
+      renderOrder={5} raycast={pointerThrough}>
+      <spriteMaterial map={texture} sizeAttenuation={!joined} toneMapped={false} depthTest={false} depthWrite={false} />
     </sprite>
   );
 }
@@ -60,6 +92,10 @@ export function SelectionLayer({ section }: { section?: SectionMeta }) {
   const gl = useThree(state => state.gl);
   const hoverId = useStadiumStore(s => s.hoverTarget?.kind === 'section' ? s.hoverTarget.sectionId : null);
   const selected = useStadiumStore(s => s.selectedSeatIds);
+  const compact = useThree(state => state.size.width <= 800 || state.size.height < 480);
+  const markers = useMemo(() => selectionMarkers(
+    selected.map(id => dataset.seatMap.get(id)!), compact
+  ), [selected, compact, dataset]);
   const { geometry, faceIds } = useMemo(() => {
     if (section) return buildPickSurface([section], dataset.seatsBySection.get(section.id));
     const blocks = buildPickSurface(dataset.sections);
@@ -147,7 +183,11 @@ export function SelectionLayer({ section }: { section?: SectionMeta }) {
         />
       </mesh>
       {!section && hoverId && <BlockBorder section={dataset.sectionMap.get(hoverId)!} />}
-      {section && selected.map(id => <SeatPin key={id} seat={dataset.seatMap.get(id)!} />)}
+      {section && <RowPlates section={section} />}
+      {/* Size attenuation changes the sprite shader as well as the scale. */}
+      {section && markers.map(marker => (
+        <SeatPin key={`${marker.id}-${marker.joined}`} {...marker} />
+      ))}
     </>
   );
 }
