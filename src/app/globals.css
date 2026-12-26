@@ -209,7 +209,8 @@ input[type="range"].zar-range:focus-visible {
   cursor: pointer;
   font-weight: 700;
   white-space: nowrap;
-  transition: background-color .16s, color .16s, transform .16s;
+  /* Swap ink and fill together. Cross-fading their colours erases contrast. */
+  transition: transform .16s;
 }
 
 .hud button:active:enabled { transform: scale(.97); }

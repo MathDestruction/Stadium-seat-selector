@@ -1,304 +1,225 @@
 #!/usr/bin/env python3
-"""
-Automated WebGL QA and screen-recording harness for Cape Town Stadium 3D Seat Selector.
-Usage:
-  python3 scripts/record-review.py --stage 1
-  python3 scripts/record-review.py --stage 2
+"""Capture the matchday journey through real controls on a running Next server.
+
+Requires Python Playwright with Chromium and FFmpeg. Each run has its own folder.
+    python3 scripts/record-review.py --stage 1 --port 3000
+    python3 scripts/record-review.py --port 3000 --phone --reduced-motion
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
-import sys
-import time
+import tempfile
 from pathlib import Path
+from time import monotonic
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Locator, Page, sync_playwright
 
-ARTIFACT_DIR = Path(
-    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/d1074d64-7ec4-4a9d-833c-0d8faa2defb2"
-)
-REPO_DIR = Path("/home/antigravity/MathDestruction/Stadium-seat-selector")
-TMP_DIR = REPO_DIR / "review-output"
-DEFAULT_PORT = 3005
+OUTPUT = Path(__file__).resolve().parents[1] / "review-output"
 
-
-def wait_for_debug_ready(page, timeout_s: float = 45.0) -> None:
-    start = time.time()
-    while time.time() - start < timeout_s:
-        ready = page.evaluate("() => Boolean(window.__STADIUM_DEBUG__)")
-        if ready:
-            return
-        time.sleep(0.5)
-    raise RuntimeError("Timed out waiting for window.__STADIUM_DEBUG__")
+# Deliberately use screen coordinates. A camera, occlusion or hit-test regression
+# should fail this walk even if the underlying store would accept the seat IDs.
+DESKTOP = {"width": 1440, "height": 900}
+PHONE = {"width": 390, "height": 844}
+BLOCK_201 = {1440: (670, 203), 390: (95, 367)}
+ROW_1_SEAT_1 = {1440: (284, 592), 390: (42, 472)}
 
 
-def wait_frames(page, seconds: float = 2.0) -> None:
-    # Let SwiftShader render smooth frames while recording
-    time.sleep(seconds)
+def wait_for_view(page: Page, stage: str) -> dict:
+    """Wait for the real endpoint, including on slow software renderers."""
+    page.wait_for_function(
+        """stage => {
+          const state = window.__STADIUM_DEBUG__?.getInfo()
+          return state?.stage === stage && !state.isFlying
+        }""", arg=stage
+    )
+    page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+    return page.evaluate("window.__STADIUM_DEBUG__.getInfo()")
 
 
-def drag_canvas(page, dx: float, dy: float, steps: int = 12) -> None:
-    cx, cy = 640, 360
-    page.mouse.move(cx, cy)
+def drag(page: Page, dx: int, dy: int) -> None:
+    size = page.viewport_size
+    x, y = size["width"] // 2, size["height"] // 2
+    page.mouse.move(x, y)
     page.mouse.down()
-    for i in range(1, steps + 1):
-        t = i / steps
-        page.mouse.move(cx + dx * t, cy + dy * t)
-        time.sleep(0.08)
+    page.mouse.move(x + dx, y + dy, steps=8)
     page.mouse.up()
 
 
-def transcode_to_mp4(webm_path: Path, mp4_path: Path) -> None:
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(webm_path),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(mp4_path),
-    ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def read_contrast(control: Locator) -> float:
+    return control.evaluate(
+        """button => {
+          function luminance(css) {
+            const [r, g, b] = css.match(/[0-9.]+/g).slice(0, 3).map(channel => {
+              const c = Number(channel) / 255
+              return c <= .04045 ? c / 12.92 : Math.pow((c+.055)/1.055, 2.4)
+            })
+            return .2126*r + .7152*g + .0722*b
+          }
+          const css = getComputedStyle(button)
+          const a = luminance(css.color), b = luminance(css.backgroundColor)
+          return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)
+        }"""
+    )
 
 
-def run_stage_1(port: int) -> int:
-    url = f"http://localhost:{port}"
-    TMP_DIR.mkdir(parents=True, exist_ok=True)
-    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-    video_dir = TMP_DIR / "video-s1"
-    if video_dir.exists():
-        shutil.rmtree(video_dir)
-    video_dir.mkdir(parents=True)
+def record(args: argparse.Namespace) -> int:
+    size = PHONE if args.phone else DESKTOP
+    width = size["width"]
+    args.output.mkdir(exist_ok=True, parents=True)
+    result = Path(tempfile.mkdtemp(prefix="phone-" if args.phone else "desktop-", dir=args.output))
+    print("Saving", result, flush=True)
+    errors: list[str] = []
+    frames: dict[str, dict] = {}
+    url = f"http://127.0.0.1:{args.port}"
+    settings = "reduce" if args.reduced_motion else "no-preference"
 
-    console_errors: list[str] = []
-    console_warnings: list[str] = []
-    page_errors: list[str] = []
-    assertions_failed: list[str] = []
+    def check(condition: bool, message: str) -> None:
+        if not condition:
+            errors.append(message)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            executable_path="/usr/bin/google-chrome",
-            headless=True,
-            args=[
-                "--use-gl=angle",
-                "--use-angle=swiftshader",
-                "--enable-webgl",
-                "--ignore-gpu-blocklist",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-            ],
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            executable_path=args.chromium,
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if args.software else [],
         )
         context = browser.new_context(
-            viewport={"width": 1280, "height": 720},
-            record_video_dir=str(video_dir),
-            record_video_size={"width": 1280, "height": 720},
+            viewport=size, has_touch=args.phone, reduced_motion=settings,
+            record_video_dir=result, record_video_size=size,
         )
         page = context.new_page()
+        page.set_default_timeout(360_000 if args.software else 60_000)
 
-        def on_console(msg):
-            text = msg.text
-            if msg.type == "error":
-                console_errors.append(text)
-            elif msg.type == "warning" and (
-                "THREE." in text or "WebGL" in text or "shader" in text.lower()
+        def on_console(message) -> None:
+            if message.type == "error" or (
+                message.type == "warning" and any(w in message.text for w in ("THREE.", "WebGL", "shader"))
             ):
-                console_warnings.append(text)
+                errors.append(message.text)
 
         page.on("console", on_console)
-        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        start = monotonic()
 
-        print(f"Navigating to {url}...")
-        page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        wait_for_debug_ready(page, 60.0)
-        # Allow textures, instanced meshes, and initial SwiftShader shadows to compile & settle
-        wait_frames(page, 3.5)
+        def capture(name: str, stage: str) -> dict:
+            info = wait_for_view(page, stage)
+            check(info["stage"] == stage and not info["isFlying"], f"Unsettled camera at {name}")
+            check(0 < info["drawCalls"] < 100, f"Draw call budget at {name}")
+            info["elapsed"] = round(monotonic() - start, 2)
+            page.screenshot(path=result / f"{name}.png")
+            frames[name] = info
+            print(name, info, flush=True)
+            return info
 
-        info_landing = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
-        print("LANDING:", json.dumps(info_landing))
-        page.screenshot(path=str(ARTIFACT_DIR / "01_landing_hero.png"))
+        def press(label: str) -> None:
+            button = page.get_by_role("button", name=label, exact=True)
+            if args.phone:
+                button.tap()
+            else:
+                button.click()
 
-        # Smooth wider orbit to showcase Table Mountain (+Z), Signal Hill/Lion's Head (-X/+Z), Green Point Park, Athletics Track & Table Bay (-Z)
-        drag_canvas(page, -220, 12, steps=10)
-        wait_frames(page, 1.5)
-        page.screenshot(path=str(ARTIFACT_DIR / "02_landing_orbit_mountain.png"))
+        def pick(point: tuple[int, int]) -> None:
+            if args.phone:
+                page.touchscreen.tap(*point)
+            else:
+                page.mouse.click(*point)
 
-        # Click "Select seats" -> zooms in and fades roof semi-transparent
-        page.locator("#btn-select-seats").click()
-        wait_frames(page, 1.8)
-        page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
-        wait_frames(page, 1.4)
-
-        # Probe multiple canvas coordinates over the bowl to verify raycast passes through semi-transparent roof
-        hovered_section_id = None
-        for hx, hy in [(610, 325), (640, 290), (540, 340), (720, 360), (640, 440), (500, 390), (740, 300)]:
-            page.mouse.move(hx, hy)
-            wait_frames(page, 0.5)
-            hover_state = page.evaluate(
-                "() => window.__STADIUM_DEBUG__.store.getState().hoverTarget"
-            )
-            if hover_state and hover_state.get("kind") == "section":
-                hovered_section_id = hover_state.get("sectionId")
-                print(f"EXPLORE_HOVER_HIT at ({hx},{hy}): sectionId={hovered_section_id}")
-                break
-        if hovered_section_id is None:
-            assertions_failed.append("Explore hover did not hit any section through semi-transparent roof")
-
-        info_explore = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
-        info_explore["hoveredSectionId"] = hovered_section_id
-        print("EXPLORE:", json.dumps(info_explore))
-        page.screenshot(path=str(ARTIFACT_DIR / "03_explore_roof_transparent.png"))
-
-        # Toggle "Hide roof" on to verify completely sealed bowl + concourse, then toggle back on
-        page.get_by_role("button", name="Hide roof").click()
-        wait_frames(page, 1.2)
-        page.screenshot(path=str(ARTIFACT_DIR / "04_hide_roof_toggle.png"))
-        page.get_by_role("button", name="Show roof").click()
-        wait_frames(page, 0.8)
-
-        # Select party size = 2 and focus Section 201 (Club Tier East Stand halfway)
-        page.get_by_role("button", name="2", exact=True).click()
-        wait_frames(page, 0.4)
-        focus_info = page.evaluate(
-            """() => {
-              const dbg = window.__STADIUM_DEBUG__;
-              dbg.store.getState().focusSection(29);
-              return dbg.getInfo();
-            }"""
-        )
-        print("FOCUS_SECTION:", json.dumps(focus_info))
-        wait_frames(page, 1.2)
-        page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
-        wait_frames(page, 1.2)
-
-        # Select a visible mid-row contiguous pair inside focused Section 201 so seats turn Springbok green
-        after_sel = page.evaluate(
-            """() => {
-              const dbg = window.__STADIUM_DEBUG__;
-              const total = dbg.getInfo().seatsCount;
-              for (let id = 1; id <= total && dbg.store.getState().selectedSeatIds.length < dbg.store.getState().partySize; id++) {
-                dbg.store.getState().clickSeat(id);
-              }
-              return dbg.getInfo();
-            }"""
-        )
-        wait_frames(page, 1.2)
-        print("SECTION_SELECTED:", json.dumps(after_sel))
-        if len(after_sel["selectedSeatIds"]) != 2:
-            assertions_failed.append(f"Expected 2 selected seats, got {len(after_sel['selectedSeatIds'])}")
-        if after_sel["isFlying"]:
-            assertions_failed.append("Expected isFlying === False in section focus screenshot")
-        page.screenshot(path=str(ARTIFACT_DIR / "05_section_focus_green_seats.png"))
-
-        # Click "View from seats" -> flies to Seated POV overlooking Springboks vs All Blacks
-        btn_pov = page.locator("#btn-view-from-seat")
-        if btn_pov.is_enabled():
-            btn_pov.click()
-            wait_frames(page, 1.4)
-            page.evaluate("() => window.__STADIUM_DEBUG__.snapFlight()")
-            wait_frames(page, 1.6)
-            # Gentle drag-to-look pan inside seated POV so video shows live look-around
-            drag_canvas(page, -95, 10, steps=6)
-            wait_frames(page, 1.0)
-            info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
-            print("SEATED:", json.dumps(info_seated))
-            if info_seated["stage"] != "seated":
-                assertions_failed.append(f"Expected stage === 'seated', got {info_seated['stage']}")
-            if info_seated["isFlying"]:
-                assertions_failed.append("Expected isFlying === False in seated POV screenshot")
-            page.screenshot(path=str(ARTIFACT_DIR / "06_seated_pov_match.png"))
-        else:
-            assertions_failed.append("View from seats button was disabled!")
-            info_seated = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
-            page.screenshot(path=str(ARTIFACT_DIR / "06_seated_pov_match.png"))
-
-        final_info = page.evaluate("() => window.__STADIUM_DEBUG__.getInfo()")
+        page.goto(url, wait_until="domcontentloaded")
+        page.locator("#btn-select-seats").wait_for()
+        page.evaluate("document.fonts.ready")
+        capture("01-arrival", "landing")
+        if not args.phone:
+            drag(page, -230, 15)
+            capture("02-orbit", "landing")
+        press("Select seats")
+        capture("03-explore", "explore")
+        if not args.phone:
+            page.mouse.move(*BLOCK_201[width])
+            page.get_by_role("tooltip").filter(has_text="Section 201").wait_for()
+            capture("03b-hover", "explore")
+        press("Hide roof")
+        info = capture("04-open", "explore")
+        contrast = read_contrast(page.get_by_role("button", name="Show roof"))
+        check(info["hideRoof"], "Hide roof did not take effect")
+        check(contrast >= 4.5, f"Show roof contrast was {contrast:.2f}")
+        press("2")
+        pick(BLOCK_201[width])
+        info = capture("05a-section", "section")
+        check(info["focusedSectionId"] == 29, "Pointer missed Section 201")
+        action = page.locator("#btn-view-from-seat")
+        check(action.is_disabled(), "Seat view should wait for the full party")
+        inactive = read_contrast(action)
+        check(inactive >= 4.5, f"Inactive seat view contrast was {inactive:.2f}")
+        # Cross-fading both the label and the fill causes a low-contrast frame
+        # even if each endpoint passes. Allow changes in scale on press.
+        fades = action.evaluate("""el => getComputedStyle(el).transitionProperty
+          .split(',').some(p => ['all', 'color', 'background-color'].includes(p.trim()))""")
+        check(not fades, "Seat view colours should switch without a cross-fade")
+        pick(ROW_1_SEAT_1[width])
+        info = capture("05b-pair", "section")
+        check(info["selectedSeatIds"] == [7561, 7562], "Expected Section 201, Row 1, Seats 1–2")
+        check(action.is_enabled(), "Full party should enable the seat view")
+        active = read_contrast(action)
+        check(active >= 4.5, f"Active seat view contrast was {active:.2f}")
+        press("View from seats")
+        capture("06-view", "seated")
+        if not args.phone:
+            drag(page, -130, 5)
+            capture("06b-pan", "seated")
+        press("Row 1, Seat 2")
+        press("Show roof")
+        info = capture("07-seat-2", "seated")
+        check(not info["hideRoof"], "Show roof did not restore the canopy")
+        press("Change seats")
+        info = capture("08-return", "section")
+        check(info["selectedSeatIds"] == [7561, 7562], "Change seats lost the selection")
         video = page.video
         context.close()
+        video.save_as(result / "walkthrough.webm")
+        video.delete()
 
-        # Separate non-recorded diagnostic pass for 4 reference-matched multi-angle screenshots
-        diag_ctx = browser.new_context(viewport={"width": 1280, "height": 720})
-        diag_page = diag_ctx.new_page()
-        diag_page.on("console", on_console)
-        diag_page.on("pageerror", lambda err: page_errors.append(str(err)))
-        diag_page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        wait_for_debug_ready(diag_page, 60.0)
-        wait_frames(diag_page, 2.5)
-
-        diag_shots = [
-            ("07_aerial_signal_hill_overlook.png", [-620, 260, 560], [-140, 12, -120]),
-            ("08_aerial_waterfront_panorama.png", [820, 290, -240], [-80, 18, 120]),
-            ("09_podium_street_approach.png", [210, 42, -255], [0, 26, 0]),
-            ("10_bowl_mountain_rim_view.png", [0, 25, -80], [20, 4, 200]),
-        ]
-        for fname, pos, tgt in diag_shots:
-            diag_page.evaluate(
-                "([p, t]) => window.__STADIUM_DEBUG__.setCamera(p, t)",
-                [pos, tgt],
-            )
-            wait_frames(diag_page, 1.8)
-            diag_page.screenshot(path=str(ARTIFACT_DIR / fname))
-            print("DIAG_SHOT:", fname)
-
-        diag_ctx.close()
+        if args.diagnostics:
+            # Diagnostic viewpoints are separate from the real pointer walk.
+            page = browser.new_page(viewport=DESKTOP, reduced_motion="reduce")
+            page.set_default_timeout(180_000)
+            page.on("console", on_console)
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            page.locator("#btn-select-seats").wait_for()
+            for name, position, target in [
+                ("09-signal-hill", [-620, 260, 560], [-140, 12, -120]),
+                ("10-waterfront", [820, 290, -240], [-80, 18, 120]),
+                ("11-street", [210, 42, -255], [0, 26, 0]),
+                ("12-rim", [0, 25, -80], [20, 4, 200]),
+            ]:
+                page.evaluate("([p,t]) => window.__STADIUM_DEBUG__.setCamera(p,t)", [position, target])
+                capture(name, "landing")
         browser.close()
-        webm_path = Path(video.path())
 
-    mp4_path = ARTIFACT_DIR / "review-stage-1-3d-stadium.mp4"
-    print(f"Transcoding {webm_path} -> {mp4_path}...")
-    transcode_to_mp4(webm_path, mp4_path)
-
-    for label, stats in [("landing", info_landing), ("explore", info_explore), ("section", after_sel), ("seated", info_seated)]:
-        if stats["drawCalls"] >= 100:
-            assertions_failed.append(f"drawCalls >= 100 at {label}: {stats['drawCalls']}")
-
-    if mp4_path.stat().st_size <= 100_000:
-        assertions_failed.append(f"MP4 too small: {mp4_path.stat().st_size} bytes")
-
-    report = {
-        "stage": 1,
-        "url": url,
-        "video": str(mp4_path),
-        "videoBytes": mp4_path.stat().st_size,
-        "consoleErrors": console_errors,
-        "consoleWarnings": console_warnings,
-        "pageErrors": page_errors,
-        "assertionsFailed": assertions_failed,
-        "landing": info_landing,
-        "explore": info_explore,
-        "sectionSelected": after_sel,
-        "seated": info_seated,
-        "final": final_info,
-    }
-    print("=== REVIEW STAGE 1 REPORT ===")
-    print(json.dumps(report, indent=2))
-
-    if console_errors or console_warnings or page_errors or assertions_failed:
-        return 1
-    return 0
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", type=int, choices=[1, 2], default=1)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    args = parser.parse_args()
-    if args.stage == 1:
-        return run_stage_1(args.port)
-    raise NotImplementedError("Stage 2 choreography is added in Task 9.")
+    subprocess.run([
+        "ffmpeg", "-loglevel", "error", "-i", str(result / "walkthrough.webm"),
+        "-c:v", "libx264", "-crf", "20", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", str(result / "walkthrough.mp4")
+    ], check=True)
+    check((result / "walkthrough.mp4").stat().st_size > 100_000, "Incomplete MP4")
+    report = dict(url=url, viewport=size, motion=settings, frames=frames, errors=errors,
+                  roofContrast=round(contrast, 2),
+                  seatViewContrast=dict(disabled=round(inactive, 2), enabled=round(active, 2)))
+    (result / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("Finished", result, errors)
+    return int(bool(errors))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=int, choices=[1], default=1)
+    parser.add_argument("--port", type=int, default=3005)
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--phone", action="store_true")
+    parser.add_argument("--reduced-motion", action="store_true")
+    parser.add_argument("--software", action="store_true", help="Use SwiftShader on machines without a GPU")
+    parser.add_argument("--diagnostics", action="store_true", help="Include four additional exterior angles")
+    parser.add_argument("--chromium", default=shutil.which("chromium") or shutil.which("google-chrome"))
+    raise SystemExit(record(parser.parse_args()))

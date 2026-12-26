@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
-import { getSectionFocusPose } from '@/lib/camera-math';
+import { getExplorePose, getSectionFocusPose } from '@/lib/camera-math';
 import { getStadiumDataset, TIER_SPECS } from '@/lib/stadium-data';
 import { groupsForMarkers } from '@/lib/seat-labels';
 import { buildPickSurface, buildRowPlates, buildTierFront, buildTierSteps } from '@/lib/seat-surfaces';
@@ -13,28 +13,36 @@ describe('visible, continuous targets', () => {
   it('lets the gaps between individual seats select the right curved block', () => {
     const { geometry, faceIds } = buildPickSurface(sections);
     const mesh = new Mesh(geometry, material);
-    for (const section of sections) {
-      const ray = new Raycaster(new Vector3(...section.centerPos).setY(140), new Vector3(0, -1, 0));
-      const [hit] = ray.intersectObject(mesh);
-      expect(faceIds[hit.faceIndex!]).toBe(section.id);
+    for (const aspect of [1.6, 16 / 9, 390 / 844, 320 / 568, 4 / 3, 844 / 390]) {
+      const origin = new Vector3(...getExplorePose(aspect).position);
+      for (const section of sections) {
+        const point = new Vector3(...section.centerPos);
+        point.y += 0.93;
+        const ray = new Raycaster(origin, point.sub(origin).normalize());
+        const [hit] = ray.intersectObject(mesh);
+        expect(faceIds[hit.faceIndex!], section.code).toBe(section.id);
+      }
     }
     geometry.dispose();
   });
 
-  it('picks actual row corners and centres in every tier and stand', () => {
+  it('maps every chair centre to the same ID from the focused camera', () => {
+    const ray = new Raycaster();
+    const aim = new Vector3();
     for (const section of sections) {
       const seats = seatsBySection.get(section.id)!;
       const { geometry, faceIds } = buildPickSurface([section], seats);
       const mesh = new Mesh(geometry, material);
       const source = new Vector3(...getSectionFocusPose(section).position);
-      for (const index of [0, section.seatsPerRow - 1, Math.floor(seats.length / 2), seats.length - 1]) {
-        const seat = seats[index];
-        const aim = new Vector3(...seat.pos);
+      const misses = seats.filter(seat => {
+        aim.set(...seat.pos);
         aim.y += 0.42;
-        const [hit] = new Raycaster(source, aim.sub(source).normalize()).intersectObject(mesh);
-        expect(faceIds[hit.faceIndex!]).toBe(seat.id);
-      }
+        ray.set(source, aim.sub(source).normalize());
+        const [hit] = ray.intersectObject(mesh);
+        return !hit || faceIds[hit.faceIndex!] !== seat.id;
+      });
       geometry.dispose();
+      expect(misses.map(seat => seat.id), section.code).toEqual([]);
     }
   });
 
