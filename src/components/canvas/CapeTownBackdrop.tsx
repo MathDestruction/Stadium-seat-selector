@@ -15,6 +15,7 @@ import {
 } from '@/lib/cape-terrain';
 import { buildArchitecturalBoxGeometry, buildOrganicTreeCanopyGeometry, buildPalmGeometry } from '@/lib/green-point-geometry';
 import { createGreenPointLayout } from '@/lib/green-point';
+import { buildCapeWheel, buildFreighter } from '@/lib/waterfront';
 import { hash01 } from '@/lib/stadium-data';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
 
@@ -167,12 +168,6 @@ function buildBreakwaterGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function buildCapeWheelGeometry(): THREE.BufferGeometry {
-  const torus = new THREE.TorusGeometry(26, 1.35, 8, 32);
-  torus.translate(0, 31, 0);
-  return torus;
-}
-
 export function CapeTownBackdrop() {
   const buildingRefs = useRef<Array<THREE.InstancedMesh | null>>([]);
   const hillsideRoofsRef = useRef<THREE.InstancedMesh>(null);
@@ -209,7 +204,8 @@ export function CapeTownBackdrop() {
   const mountainGeo = useMemo(() => buildCapeMountainRangeGeometry(), []);
   const lakeGeo = useMemo(() => buildWetlandLakeGeometry(), []);
   const breakwaterGeo = useMemo(() => buildBreakwaterGeometry(), []);
-  const wheelGeo = useMemo(() => buildCapeWheelGeometry(), []);
+  const wheelGeo = useMemo(buildCapeWheel, []);
+  const shipGeo = useMemo(buildFreighter, []);
 
   const reducedMotion = useReducedMotion();
   const oceanMat = useMemo(() => new THREE.ShaderMaterial({
@@ -352,6 +348,7 @@ export function CapeTownBackdrop() {
       lakeGeo.dispose();
       breakwaterGeo.dispose();
       wheelGeo.dispose();
+      shipGeo.dispose();
       oceanMat.dispose();
       mountainMat.dispose();
     };
@@ -370,6 +367,7 @@ export function CapeTownBackdrop() {
     oceanGeo,
     pitchedRoofGeo,
     wheelGeo,
+    shipGeo,
   ]);
 
   return (
@@ -403,31 +401,18 @@ export function CapeTownBackdrop() {
         <meshStandardMaterial color="#8f918d" roughness={0.9} />
       </mesh>
 
-      <group position={[755, 0, -60]} rotation={[0, 0.45, 0]}>
-        <mesh geometry={wheelGeo} raycast={noopRaycast}>
-          <meshStandardMaterial color="#f1f5f9" roughness={0.38} metalness={0.3} />
-        </mesh>
-      </group>
+      <mesh geometry={wheelGeo} position={[755, 0, -4]} rotation={[0, 0.45, 0]} raycast={noopRaycast}>
+        <meshStandardMaterial vertexColors roughness={0.45} metalness={0.16} />
+      </mesh>
 
       <mesh position={[-1180, -0.5, -2650]} scale={[2.4, 0.14, 1.2]} raycast={noopRaycast}>
         <sphereGeometry args={[170, 20, 10]} />
         <meshStandardMaterial color="#7e948c" roughness={0.96} />
       </mesh>
 
-      <group position={[180, 0.5, -1350]} rotation={[0, -0.12, 0]}>
-        <mesh position={[0, 5, 0]} raycast={noopRaycast}>
-          <boxGeometry args={[145, 11, 24]} />
-          <meshStandardMaterial color="#3c4c5c" roughness={0.7} />
-        </mesh>
-        <mesh position={[48, 15, 0]} raycast={noopRaycast}>
-          <boxGeometry args={[26, 12, 20]} />
-          <meshStandardMaterial color="#eef2f6" roughness={0.6} />
-        </mesh>
-        <mesh position={[-140, -0.3, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={noopRaycast}>
-          <planeGeometry args={[180, 16]} />
-          <meshBasicMaterial color="#e6f2fa" transparent opacity={0.4} />
-        </mesh>
-      </group>
+      <mesh geometry={shipGeo} position={[180, 0, -1350]} rotation={[0, -0.12, 0]} raycast={noopRaycast}>
+        <meshStandardMaterial vertexColors roughness={0.75} />
+      </mesh>
 
       <group position={[-840, 0, -276]}>
         <mesh position={[0, 3.0, 0]} raycast={noopRaycast}>
