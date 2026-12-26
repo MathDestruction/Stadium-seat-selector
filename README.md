@@ -2,6 +2,8 @@
 
 Explore Green Point, choose a section and preview the rugby match from a seat. This is a procedural stadium model. Seat availability, match play and prices are simulated.
 
+[Compare the original and revised views on desktop and phone](docs/review/README.md)
+
 ## Run locally
 
 ```sh
